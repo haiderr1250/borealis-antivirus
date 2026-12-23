@@ -1,0 +1,14 @@
+[package]
+name = "borealis-engine"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+borealis-archives = { version = "0.1.0", path = "../borealis-archives" }
+borealis-core = { version = "0.1.0", path = "../borealis-core" }
+borealis-pe = { version = "0.1.0", path = "../borealis-pe" }
+yara-x = "1.25.0"
+
+[dev-dependencies]
+zip = "9.10.1"

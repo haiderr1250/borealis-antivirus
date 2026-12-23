@@ -1,0 +1,13 @@
+[package]
+name = "borealis-quarantine"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+borealis-core = { version = "0.1.0", path = "../borealis-core" }
+chacha20poly1305 = "0.11.0"
+getrandom = "0.4.4"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

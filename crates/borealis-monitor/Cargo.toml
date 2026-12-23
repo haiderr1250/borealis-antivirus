@@ -1,0 +1,11 @@
+[package]
+name = "borealis-monitor"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+borealis-core = { version = "0.1.0", path = "../borealis-core" }
+borealis-engine = { version = "0.1.0", path = "../borealis-engine" }
+borealis-quarantine = { version = "0.1.0", path = "../borealis-quarantine" }
+notify = "9.0.1"

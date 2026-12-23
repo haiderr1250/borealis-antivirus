@@ -1,0 +1,10 @@
+[package]
+name = "borealis-pe"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+goblin = "0.10.7"
+serde = { version = "1.0.230", features = ["derive"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_WinTrust", "Win32_Security_Cryptography"] }

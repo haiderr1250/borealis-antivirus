@@ -1,0 +1,23 @@
+[package]
+name = "borealis-cli"
+version = "0.2.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+borealis-core = { version = "0.1.0", path = "../borealis-core" }
+borealis-engine = { version = "0.1.0", path = "../borealis-engine" }
+borealis-monitor = { version = "0.1.0", path = "../borealis-monitor" }
+borealis-pe = { version = "0.1.0", path = "../borealis-pe" }
+borealis-quarantine = { version = "0.1.0", path = "../borealis-quarantine" }
+borealis-updater = { version = "0.1.0", path = "../borealis-updater" }
+clap = { version = "4.6.10", features = ["derive"] }
+rayon = "1.12.0"
+serde = "1.0.230"
+serde_json = "1.0.157"
+sysinfo = "0.40.5"
+walkdir = "3.1.1"
+
+[[bin]]
+name = "borealis"
+path = "src/main.rs"
