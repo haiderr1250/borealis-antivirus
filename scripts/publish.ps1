@@ -34,8 +34,8 @@ try {
     git diff --cached --quiet
     if ($LASTEXITCODE -ne 0) { Step 'Commit' { git commit --quiet -m "Release $Version" } }
     $visibility = gh repo view haiderr1250/borealis-antivirus --json visibility --jq .visibility
-    if ($visibility -ne 'PRIVATE') { throw 'The source repository is not private, so nothing was uploaded' }
-    Step 'Upload source (private)' { git push --quiet origin HEAD }
+    if ($visibility -ne 'PUBLIC') { throw 'The source repository should be public, but it is not. Nothing was uploaded.' }
+    Step 'Upload source' { git push --quiet origin HEAD }
 
     # A draft first, so apps never see a half-uploaded release.
     $notesFile = "$root\dist\notes.txt"

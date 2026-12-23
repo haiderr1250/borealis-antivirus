@@ -1,7 +1,8 @@
 [package]
 name = "borealis-cli"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 anyhow = "1.0.105"
@@ -19,5 +20,5 @@ sysinfo = "0.40.5"
 walkdir = "3.1.1"
 
 [[bin]]
-name = "borealis"
+name = "borealis-cli"
 path = "src/main.rs"

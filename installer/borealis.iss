@@ -52,22 +52,40 @@ UninstallDisplayIcon={app}\borealis.ico
 [Tasks]
 Name: "shortcut"; Description: "Shortcut on the desktop"; GroupDescription: "Do you want a desktop shortcut?"; Flags: exclusive
 Name: "noshortcut"; Description: "No shortcut"; GroupDescription: "Do you want a desktop shortcut?"; Flags: exclusive unchecked
+#ifndef TestRoot
+Name: "explorer"; Description: "Add ""Scan with {#AppName}"" to the right-click menu"; GroupDescription: "Windows Explorer:"
+#endif
 
 [Files]
-Source: "..\dist\borealis.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\Borealis.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\borealis-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\borealis.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
+; Older versions used lower case; this gives the program its new name.
+Type: files; Name: "{app}\borealis.exe"
 ; Choosing "No shortcut" during an update removes the earlier one.
 Type: files; Name: "{#DesktopDir}\{#AppName}.lnk"; Tasks: noshortcut
 
 [Icons]
-Name: "{#MenuDir}\{#AppName}"; Filename: "{app}\borealis.exe"; IconFilename: "{app}\borealis.ico"
-Name: "{#DesktopDir}\{#AppName}"; Filename: "{app}\borealis.exe"; IconFilename: "{app}\borealis.ico"; Tasks: shortcut
+Name: "{#MenuDir}\{#AppName}"; Filename: "{app}\Borealis.exe"; IconFilename: "{app}\borealis.ico"
+Name: "{#DesktopDir}\{#AppName}"; Filename: "{app}\Borealis.exe"; IconFilename: "{app}\borealis.ico"; Tasks: shortcut
+
+#ifndef TestRoot
+[Registry]
+Root: HKLM; Subkey: "Software\Classes\*\shell\BorealisAntiVirus"; Flags: deletekey; Tasks: not explorer
+Root: HKLM; Subkey: "Software\Classes\Directory\shell\BorealisAntiVirus"; Flags: deletekey; Tasks: not explorer
+Root: HKLM; Subkey: "Software\Classes\*\shell\BorealisAntiVirus"; ValueType: string; ValueData: "Scan with {#AppName}"; Flags: uninsdeletekey; Tasks: explorer
+Root: HKLM; Subkey: "Software\Classes\*\shell\BorealisAntiVirus"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\borealis.ico"; Tasks: explorer
+Root: HKLM; Subkey: "Software\Classes\*\shell\BorealisAntiVirus\command"; ValueType: string; ValueData: """{app}\Borealis.exe"" --scan ""%1"""; Tasks: explorer
+Root: HKLM; Subkey: "Software\Classes\Directory\shell\BorealisAntiVirus"; ValueType: string; ValueData: "Scan with {#AppName}"; Flags: uninsdeletekey; Tasks: explorer
+Root: HKLM; Subkey: "Software\Classes\Directory\shell\BorealisAntiVirus"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\borealis.ico"; Tasks: explorer
+Root: HKLM; Subkey: "Software\Classes\Directory\shell\BorealisAntiVirus\command"; ValueType: string; ValueData: """{app}\Borealis.exe"" --scan ""%1"""; Tasks: explorer
+#endif
 
 [Run]
-Filename: "{app}\borealis.exe"; Description: "Open {#AppName}"; Flags: postinstall nowait skipifsilent runasoriginaluser
+Filename: "{app}\Borealis.exe"; Description: "Open {#AppName}"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [Code]
 const
@@ -121,6 +139,9 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
   begin
+#ifndef TestRoot
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', DataName);
+#endif
     RemoveAllData();
     if Leftovers <> '' then
       SuppressibleMsgBox('Some data could not be deleted. You can delete it yourself:' + Leftovers, mbError, MB_OK, IDOK);

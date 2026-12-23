@@ -4,7 +4,7 @@ $root = Split-Path $PSScriptRoot
 $target = 'x86_64-pc-windows-msvc'
 Push-Location $root
 try {
-    $used = cargo tree -p borealis-cli -e normal --target $target --prefix none -f '{p}' |
+    $used = cargo tree -p borealis-ui -p borealis-cli -e normal --target $target --prefix none -f '{p}' |
         ForEach-Object { ($_ -split ' ')[0, 1] -join ' ' } | Where-Object { $_ -notmatch '^borealis-' -and $_.Trim() } | Sort-Object -Unique
     if ($LASTEXITCODE -ne 0) { throw 'cargo tree failed' }
     # Not ConvertFrom-Json: Windows PowerShell can reject metadata this large.

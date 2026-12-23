@@ -1,10 +1,10 @@
 //! Static Windows executable analysis. Files are parsed, never run.
 use anyhow::Result;
 use goblin::pe::PE;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Section {
     pub name: String,
     pub virtual_size: u32,
@@ -14,7 +14,7 @@ pub struct Section {
     pub writable: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeInfo {
     pub architecture: String,
     pub is_dll: bool,
@@ -68,6 +68,65 @@ pub fn parse(data: &[u8]) -> Result<PeInfo> {
         imports: pe.imports.iter().map(|i| i.name.to_string()).collect(),
         exports: pe.exports.iter().filter_map(|e| e.name.map(str::to_string)).collect(),
     })
+}
+
+/// Machine code around the entry point: (bits, address of the first byte, code).
+pub fn entry_code(data: &[u8], max: usize) -> Option<(u32, u64, &[u8])> {
+    let pe = PE::parse(data).ok()?;
+    let bits = match pe.header.coff_header.machine { 0x8664 => 64, 0x14c => 32, _ => return None };
+    let rva = pe.entry as u64;
+    let s = pe.sections.iter().find(|s| {
+        let start = u64::from(s.virtual_address);
+        rva >= start && rva < start + u64::from(s.size_of_raw_data)
+    })?;
+    let from = (s.pointer_to_raw_data as usize).checked_add((rva - u64::from(s.virtual_address)) as usize)?;
+    let end = (s.pointer_to_raw_data as usize).checked_add(s.size_of_raw_data as usize)?.min(data.len());
+    let code = data.get(from..end)?;
+    Some((bits, pe.image_base as u64 + rva, &code[..code.len().min(max)]))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Resource { pub kind: String, pub id: String, pub language: u32, pub size: u32 }
+
+/// Embedded resources, read with strict limits on depth and count.
+pub fn resources(data: &[u8]) -> Vec<Resource> {
+    fn u32_at(d: &[u8], o: usize) -> Option<u32> { Some(u32::from_le_bytes(d.get(o..o.checked_add(4)?)?.try_into().ok()?)) }
+    fn u16_at(d: &[u8], o: usize) -> Option<u16> { Some(u16::from_le_bytes(d.get(o..o.checked_add(2)?)?.try_into().ok()?)) }
+    fn label(r: &[u8], v: u32) -> String {
+        if v & 0x8000_0000 == 0 { return v.to_string() }
+        let o = (v & 0x7fff_ffff) as usize;
+        let n = u16_at(r, o).unwrap_or(0).min(128) as usize;
+        let units: Vec<u16> = (0..n).filter_map(|i| u16_at(r, o + 2 + i * 2)).collect();
+        String::from_utf16_lossy(&units)
+    }
+    fn walk(r: &[u8], at: usize, path: &mut Vec<u32>, out: &mut Vec<Resource>) {
+        let (Some(a), Some(b)) = (u16_at(r, at.saturating_add(12)), u16_at(r, at.saturating_add(14))) else { return };
+        for i in 0..(a as usize + b as usize).min(4096) {
+            if out.len() >= 4096 { return }
+            let e = at + 16 + i * 8;
+            let (Some(id), Some(next)) = (u32_at(r, e), u32_at(r, e + 4)) else { return };
+            path.push(id);
+            let offset = (next & 0x7fff_ffff) as usize;
+            if next & 0x8000_0000 != 0 {
+                if path.len() < 3 { walk(r, offset, path, out) }
+            } else if let Some(size) = u32_at(r, offset.saturating_add(4)) {
+                let kind = match path[0] {
+                    1 => "Cursor".into(), 2 => "Bitmap".into(), 3 => "Icon".into(), 4 => "Menu".into(), 5 => "Dialog".into(), 6 => "String table".into(),
+                    9 => "Accelerators".into(), 10 => "Raw data".into(), 11 => "Message table".into(), 14 => "Icon group".into(), 16 => "Version".into(), 24 => "Manifest".into(),
+                    k => label(r, k),
+                };
+                out.push(Resource { kind, id: path.get(1).map(|v| label(r, *v)).unwrap_or_default(), language: path.get(2).copied().unwrap_or(0), size });
+            }
+            path.pop();
+        }
+    }
+    let mut out = vec![];
+    if let Ok(pe) = PE::parse(data) && let Some(s) = pe.sections.iter().find(|s| s.name().unwrap_or("").trim_end_matches('\0') == ".rsrc") {
+        let from = (s.pointer_to_raw_data as usize).min(data.len());
+        let to = from.saturating_add(s.size_of_raw_data as usize).min(data.len());
+        walk(&data[from..to], 0, &mut vec![], &mut out);
+    }
+    out
 }
 
 /// Printable ASCII and UTF-16LE strings of at least `min` characters.

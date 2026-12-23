@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
 #[derive(Parser)]
-#[command(name = "borealis", version, about = "Borealis Anti Virus command line")]
+#[command(name = "borealis-cli", version, about = "Borealis Anti Virus command line")]
 struct Cli {
     /// Structured output for scripts
     #[arg(long, global = true)]
@@ -230,7 +230,7 @@ fn downloads(cmd: DCmd, as_json: bool) -> Result<()> {
     let d = &c.downloads;
     if as_json { return print_json(d) }
     println!("Download blocking: {}\nAction: {:?}\nBlock at score: {}\nBlocked extensions: {}\nBlocked websites: {}\nWatched folders: {:?}",
-        if d.enabled { "on (active while `borealis protect` runs)" } else { "off" }, d.action, d.block_score,
+        if d.enabled { "on (active while `borealis-cli protect` runs)" } else { "off" }, d.action, d.block_score,
         d.blocked_extensions.join(", "), d.blocked_domains.join(", "), d.watched());
     Ok(())
 }
