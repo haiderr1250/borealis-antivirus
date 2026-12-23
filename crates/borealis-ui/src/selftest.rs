@@ -49,7 +49,7 @@ impl Test<'_> {
     }
     fn nav(&self, i: usize) {
         let (s, size) = app(|a| (a.s, a.size));
-        let h = ((size[1] - (46.0 + 28.0 + 8.0 + 12.0) * s) / (PAGES.len() + 1) as f32).clamp(34.0 * s, 46.0 * s);
+        let h = ((size[1] - (46.0 + 28.0 + 8.0 + 12.0) * s) / (PAGES.len() + 1) as f32).max(34.0 * s);
         self.click(40.0 * s, (46.0 + 4.0 + 6.0) * s + (i as f32 + 0.5) * h);
     }
 

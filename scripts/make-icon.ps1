@@ -1,7 +1,48 @@
-# Makes the app icon, installer pictures and animated in-app logo from assets\welcome.gif.
+# Draws the shield icon with the B, the installer pictures and the in-app logo sheet.
+# The animated logo on the Updates page comes from assets\welcome.gif.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $out = Join-Path (Split-Path $PSScriptRoot) 'assets'
+
+function New-Shield([single]$x, [single]$y, [single]$n, [single]$inset) {
+    # Points are on a 100 x 100 grid; inset shrinks the shield towards its middle.
+    $k = (100 - 2 * $inset) / 100
+    $q = foreach ($a in @(50,3), @(62,12), @(77,16), @(91,17), @(92,52), @(80,82), @(50,97), @(20,82), @(8,52), @(9,17), @(23,16), @(38,12), @(50,3)) {
+        New-Object Drawing.PointF ([single]($x + (50 + ($a[0] - 50) * $k) * $n / 100)), ([single]($y + (50 + ($a[1] - 50) * $k) * $n / 100))
+    }
+    $path = New-Object Drawing.Drawing2D.GraphicsPath
+    $path.AddBezier($q[0], $q[1], $q[2], $q[3])
+    $path.AddBezier($q[3], $q[4], $q[5], $q[6])
+    $path.AddBezier($q[6], $q[7], $q[8], $q[9])
+    $path.AddBezier($q[9], $q[10], $q[11], $q[12])
+    $path.CloseFigure()
+    , $path
+}
+
+function Draw-Logo($g, [single]$x, [single]$y, [single]$n) {
+    $g.SmoothingMode = 'AntiAlias'; $g.PixelOffsetMode = 'HighQuality'
+    $box = New-Object Drawing.RectangleF ($x - 1), ($y - 1), ($n + 2), ($n + 2)
+    $aurora = New-Object Drawing.Drawing2D.LinearGradientBrush $box, ([Drawing.Color]::Black), ([Drawing.Color]::Black), ([single]60)
+    $mix = New-Object Drawing.Drawing2D.ColorBlend 3
+    $mix.Colors = [Drawing.Color[]]('#43EAB0', '#2FA8F5', '#7D4DFF' | ForEach-Object { [Drawing.ColorTranslator]::FromHtml($_) })
+    $mix.Positions = [single[]](0, .5, 1)
+    $aurora.InterpolationColors = $mix
+    $g.FillPath($aurora, (New-Shield $x $y $n 0))
+    # Small sizes get a thinner rim and a bigger letter, so the B stays readable.
+    $small = $n -le 24
+    $navy = New-Object Drawing.SolidBrush ([Drawing.ColorTranslator]::FromHtml('#0B1430'))
+    $g.FillPath($navy, (New-Shield $x $y $n $(if ($small) { 7 } else { 8 })))
+    $b = New-Object Drawing.Drawing2D.GraphicsPath
+    $b.AddString('B', (New-Object Drawing.FontFamily 'Segoe UI'), 1, 100, (New-Object Drawing.PointF 0, 0), [Drawing.StringFormat]::GenericTypographic)
+    $r = $b.GetBounds()
+    $h = $n * $(if ($small) { .56 } else { .5 }); $k = $h / $r.Height
+    $m = New-Object Drawing.Drawing2D.Matrix
+    $m.Translate([single]($x + $n / 2 - $r.Width * $k / 2), [single]($y + $n * .485 - $h / 2))
+    $m.Scale([single]$k, [single]$k); $m.Translate(-$r.X, -$r.Y)
+    $b.Transform($m)
+    $g.FillPath([Drawing.Brushes]::White, $b)
+}
+
 $gif = [Drawing.Image]::FromFile("$out\welcome.gif")
 $time = [Drawing.Imaging.FrameDimension]::Time
 $count = $gif.GetFrameCount($time)
@@ -10,47 +51,15 @@ $cols = 8
 $rows = [int][Math]::Ceiling($count / $cols)
 $atlas = New-Object Drawing.Bitmap ($cols * $size), ($rows * $size)
 $ag = [Drawing.Graphics]::FromImage($atlas)
-$best = $null; $bestScore = -1
 for ($i = 0; $i -lt $count; $i++) {
     [void]$gif.SelectActiveFrame($time, $i)
-    $f = New-Object Drawing.Bitmap $size, $size
-    $g = [Drawing.Graphics]::FromImage($f); $g.DrawImage($gif, 0, 0, $size, $size); $g.Dispose()
-    $ag.DrawImage($f, ($i % $cols) * $size, [int][Math]::Floor($i / $cols) * $size, $size, $size)
-    $bg = $f.GetPixel(0, 0); $score = 0; $x0 = $size; $y0 = $size; $x1 = 0; $y1 = 0
-    for ($y = 0; $y -lt $size; $y += 2) { for ($x = 0; $x -lt $size; $x += 2) {
-        $p = $f.GetPixel($x, $y)
-        $d = [Math]::Abs($p.R - $bg.R) + [Math]::Abs($p.G - $bg.G) + [Math]::Abs($p.B - $bg.B)
-        if ($d -gt 60) {
-            $score += $d
-            $x0 = [Math]::Min($x0, $x); $y0 = [Math]::Min($y0, $y); $x1 = [Math]::Max($x1, $x); $y1 = [Math]::Max($y1, $y)
-        }
-    } }
-    if ($score -gt $bestScore) { $bestScore = $score; $best = $f; $box = @($x0, $y0, $x1, $y1); $bestIndex = $i }
+    $ag.DrawImage($gif, ($i % $cols) * $size, [int][Math]::Floor($i / $cols) * $size, $size, $size)
 }
+# The last, unused cell holds the shield for the title bar, 64 px wide.
+if ($count -ge $cols * $rows) { throw 'No free cell for the shield' }
+Draw-Logo $ag (($cols - 1) * $size) (($rows - 1) * $size) 64
 $atlas.Save("$out\logo-atlas.png", [Drawing.Imaging.ImageFormat]::Png)
-
-# Square crop around the artwork with a small margin, so it stays readable at 16 px.
-$side = [Math]::Min($size, [Math]::Max($box[2] - $box[0], $box[3] - $box[1]) + 14)
-$cx = ($box[0] + $box[2]) / 2; $cy = ($box[1] + $box[3]) / 2
-$sx = [int][Math]::Max(0, [Math]::Min($size - $side, $cx - $side / 2))
-$sy = [int][Math]::Max(0, [Math]::Min($size - $side, $cy - $side / 2))
-$src = New-Object Drawing.Rectangle $sx, $sy, ([int]$side), ([int]$side)
-
-function Draw-Logo($g, [int]$x, [int]$y, [int]$n) {
-    $g.SmoothingMode = 'AntiAlias'; $g.InterpolationMode = 'HighQualityBicubic'; $g.PixelOffsetMode = 'HighQuality'
-    $t = New-Object Drawing.Bitmap $n, $n
-    $tg = [Drawing.Graphics]::FromImage($t); $tg.InterpolationMode = 'HighQualityBicubic'; $tg.PixelOffsetMode = 'HighQuality'
-    $tg.DrawImage($best, (New-Object Drawing.Rectangle 0, 0, $n, $n), $src, 'Pixel'); $tg.Dispose()
-    $r = [Math]::Max(4, [int]($n * .44))
-    $p = New-Object Drawing.Drawing2D.GraphicsPath
-    $p.AddArc($x, $y, $r, $r, 180, 90); $p.AddArc($x + $n - $r, $y, $r, $r, 270, 90)
-    $p.AddArc($x + $n - $r, $y + $n - $r, $r, $r, 0, 90); $p.AddArc($x, $y + $n - $r, $r, $r, 90, 90); $p.CloseFigure()
-    $brush = New-Object Drawing.TextureBrush $t
-    $brush.TranslateTransform($x, $y)
-    $g.FillPath($brush, $p)
-}
-
-$sizes = 16, 24, 32, 48, 64, 256
+$sizes = 16, 20, 24, 32, 40, 48, 64, 128, 256
 $images = foreach ($n in $sizes) {
     $b = New-Object Drawing.Bitmap $n, $n
     $g = [Drawing.Graphics]::FromImage($b); Draw-Logo $g 0 0 $n
@@ -88,4 +97,4 @@ $b.Save("$out\wizard-large.bmp", [Drawing.Imaging.ImageFormat]::Bmp)
 $b, $g = New-Picture 116 116 ([Drawing.Color]::White)
 Draw-Logo $g 6 6 104
 $b.Save("$out\wizard-small.bmp", [Drawing.Imaging.ImageFormat]::Bmp)
-"Icon from frame $bestIndex, crop $src; atlas ${cols}x$rows, $count frames"
+"Icon sizes: $sizes; atlas ${cols}x$rows, $count frames"

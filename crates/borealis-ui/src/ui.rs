@@ -548,7 +548,8 @@ impl App {
 
     fn titlebar(&mut self, ui: &Ui, h: f32) {
         let (s, w) = (self.s, self.size[0]);
-        self.logo(ui, [16.0 * s, 9.0 * s], 28.0 * s);
+        // The shield is 64 px in the last cell of the 1280 x 1120 logo sheet.
+        ui.get_window_draw_list().add_image(TEX_LOGO, [15.0 * s, 7.0 * s], [47.0 * s, 39.0 * s]).uv_min([0.875, 960.0 / 1120.0]).uv_max([0.925, 1024.0 / 1120.0]).build();
         self.text(ui, [54.0 * s, 13.0 * s], self.fonts.bold, self.text_col(), "BOREALIS");
         let x = 54.0 * s + self.measure(ui, self.fonts.bold, "BOREALIS")[0] + 8.0 * s;
         self.text(ui, [x, 13.0 * s], self.fonts.body, self.dim(), "Anti Virus");
@@ -575,12 +576,14 @@ impl App {
         let mut flip = false;
         ui.child_window("side").size([z[0], z[1] - 12.0 * s]).flags(WindowFlags::NO_SCROLLBAR | WindowFlags::NO_BACKGROUND).build(|| {
             let o = ui.cursor_screen_pos();
-            let h = ((z[1] - 12.0 * s) / (PAGES.len() + 1) as f32).clamp(34.0 * s, 46.0 * s);
+            let h = ((z[1] - 12.0 * s) / (PAGES.len() + 1) as f32).max(34.0 * s); // the tabs share the whole height
+            let pill = (h - 4.0 * s).min(50.0 * s);
+            let gap = (h - pill) / 2.0;
             let sel = self.anim(ui, "nav-sel", self.page as usize as f32);
-            let q = [o[0] + 8.0 * s, o[1] + (sel + 1.0) * h + 2.0 * s];
+            let q = [o[0] + 8.0 * s, o[1] + (sel + 1.0) * h + gap];
             {
                 let dl = ui.get_window_draw_list();
-                let e = [o[0] + z[0] - 8.0 * s, q[1] + h - 4.0 * s];
+                let e = [o[0] + z[0] - 8.0 * s, q[1] + pill];
                 dl.add_rect(q, e, a(GREEN, 0.16)).filled(true).rounding(11.0 * s).build();
                 dl.add_rect(q, e, a(GREEN, 0.34)).rounding(11.0 * s).build();
                 dl.add_rect([q[0], q[1] + 9.0 * s], [q[0] + 3.0 * s, e[1] - 9.0 * s], self.ok_col()).filled(true).rounding(2.0 * s).build();
@@ -589,8 +592,8 @@ impl App {
             for i in 0..=PAGES.len() {
                 let y = o[1] + i as f32 * h;
                 let (icon, label) = if i == 0 { (ic::MENU, "Menu") } else { (PAGES[i - 1].1, PAGES[i - 1].2) };
-                ui.set_cursor_screen_pos([o[0] + 8.0 * s, y]);
-                if ui.invisible_button(label, [z[0] - 16.0 * s, h - 2.0 * s]) { if i == 0 { flip = true } else { target = Some(PAGES[i - 1].0) } }
+                ui.set_cursor_screen_pos([o[0] + 8.0 * s, y + gap]);
+                if ui.invisible_button(label, [z[0] - 16.0 * s, pill]) { if i == 0 { flip = true } else { target = Some(PAGES[i - 1].0) } }
                 let on = i > 0 && self.page == PAGES[i - 1].0;
                 let t = self.anim(ui, label, if on || ui.is_item_hovered() { 1.0 } else { 0.0 });
                 if !full { self.tip(ui, label) }
