@@ -225,7 +225,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 for c in char::decode_utf16(it.iter().copied()).flatten() { if !c.is_control() { push(Ev::Char(c)) } }
                 OK
             }
-            WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => LRESULT(1),
+            // Always the normal arrow, also at the edges where the window can be resized.
+            WM_SETCURSOR => { if let Ok(c) = LoadCursorW(None, IDC_ARROW) { SetCursor(Some(c)); } LRESULT(1) }
             WM_DROPFILES => {
                 let d = HDROP(wp.0 as _);
                 let files = (0..DragQueryFileW(d, u32::MAX, None)).map(|i| {

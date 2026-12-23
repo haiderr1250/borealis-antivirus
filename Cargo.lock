@@ -383,7 +383,6 @@ name = "borealis-ui"
 version = "0.3.0"
 dependencies = [
  "anyhow",
- "borealis-archives",
  "borealis-core",
  "borealis-engine",
  "borealis-monitor",

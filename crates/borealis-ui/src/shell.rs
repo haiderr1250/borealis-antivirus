@@ -5,7 +5,7 @@ use crate::ui::*;
 use crate::window::{self, Ev};
 use anyhow::{Context as _, Result};
 use borealis_core::Config;
-use imgui::{Context, Key, MouseCursor};
+use imgui::{Context, Key};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
@@ -67,8 +67,8 @@ impl Shell {
         let mut app = App {
             tx, rx, fonts, s, size: [1.0; 2], maximised: false, focused: true, time: 0.0, page: Page::Overview, page_at: 0.0, anims: Default::default(), busy_anim: Default::default(),
             scan: None, findings: vec![], guard: None, guard_live: false, ransom: None, ransom_live: false, items: vec![], history: vec![], info: None,
-            lab: None, lab_busy: false, lab_error: None, lab_member: None, lab_tab: 0, exe_tab: 0, folded: Default::default(),
-            search: String::new(), password: String::new(), input_ext: String::new(), input_domain: String::new(), conns: vec![], conns_at: None,
+            lab: None, lab_busy: false, lab_error: None, exe_tab: 0,
+            search: String::new(), input_ext: String::new(), input_domain: String::new(),
             toasts: vec![], balloons: vec![], bell: false, ask: None, open_ask: false, update: None, update_state: String::new(), update_busy: false, verified: None,
             sys: sysinfo::System::new().map_err(|e| anyhow::anyhow!("system information: {e}"))?, usage: (0.0, 0.0), usage_at: None, tick: Instant::now(), autostart: starts_with_windows(), cmds: vec![], prefs, cfg,
         };
@@ -107,7 +107,7 @@ impl Shell {
                 Ev::Key(k, d) => io.add_key_event(k, d),
                 Ev::Char(c) => io.add_input_character(c),
                 Ev::Drop(p) => { window::show(self.hwnd); self.app.dropped(p) }
-                Ev::Scan(p) => { self.app.go(Page::Custom); self.app.begin_scan("Custom scan", Targets::Paths(vec![p])) }
+                Ev::Scan(p) => { self.app.begin_scan("File scan", Targets::Paths(vec![p])) }
                 Ev::Show => window::show(self.hwnd),
                 Ev::QuickScan => { window::show(self.hwnd); self.app.go(Page::Smart); self.app.begin_scan("Smart scan", Targets::Quick) }
                 Ev::Quit => self.quit(),
@@ -165,7 +165,6 @@ impl Shell {
 
         let ui = self.ctx.new_frame();
         self.app.draw(ui);
-        cursor(ui.mouse_cursor());
         let animate = fading || !(self.app.prefs.reduced_motion || self.app.prefs.low_gpu);
         let vsync = self.app.prefs.high_refresh as u32;
         let time = self.app.time;
@@ -197,15 +196,6 @@ impl Shell {
         };
         Duration::from_secs_f64(1.0 / fps)
     }
-}
-
-fn cursor(c: Option<MouseCursor>) {
-    let id = match c {
-        Some(MouseCursor::TextInput) => IDC_IBEAM, Some(MouseCursor::Hand) => IDC_HAND, Some(MouseCursor::ResizeEW) => IDC_SIZEWE, Some(MouseCursor::ResizeNS) => IDC_SIZENS, _ => IDC_ARROW,
-    };
-    // Only inside our own area, so Windows' resize arrows at the edges are left alone.
-    thread_local! { static LAST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) } }
-    if LAST.replace(id.0 as usize) != id.0 as usize { unsafe { if let Ok(c) = LoadCursorW(None, id) { SetCursor(Some(c)); } } }
 }
 
 /// Handles waiting window messages. False when the app should end.

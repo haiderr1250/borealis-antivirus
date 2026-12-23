@@ -25,15 +25,14 @@ pub fn mix(x: C, y: C, t: f32) -> C { std::array::from_fn(|i| x[i] + (y[i] - x[i
 
 /// Segoe Fluent Icons (Windows 11) / Segoe MDL2 Assets (Windows 10) glyphs, read from Windows' own fonts.
 pub mod ic {
-    pub const HOME: &str = "\u{E80F}"; pub const SCAN: &str = "\u{E721}"; pub const DRIVE: &str = "\u{EDA2}"; pub const FOLDER: &str = "\u{E8B7}";
-    pub const SHIELD: &str = "\u{EA18}"; pub const LAB: &str = "\u{E943}"; pub const ZIP: &str = "\u{E7B8}"; pub const CHIP: &str = "\u{E950}";
-    pub const NET: &str = "\u{E968}"; pub const LOCK: &str = "\u{E72E}"; pub const BOX: &str = "\u{E7BA}"; pub const HISTORY: &str = "\u{E81C}";
+    pub const HOME: &str = "\u{E80F}"; pub const SCAN: &str = "\u{E721}"; pub const FOLDER: &str = "\u{E8B7}";
+    pub const SHIELD: &str = "\u{EA18}"; pub const CHIP: &str = "\u{E950}";
+    pub const LOCK: &str = "\u{E72E}"; pub const BOX: &str = "\u{E7BA}"; pub const HISTORY: &str = "\u{E81C}";
     pub const GLOBE: &str = "\u{E774}"; pub const UPDATE: &str = "\u{E895}"; pub const GEAR: &str = "\u{E713}"; pub const BELL: &str = "\u{EA8F}";
     pub const MENU: &str = "\u{E700}"; pub const MIN: &str = "\u{E921}"; pub const MAX: &str = "\u{E922}"; pub const RESTORE: &str = "\u{E923}";
     pub const CLOSE: &str = "\u{E8BB}"; pub const PLAY: &str = "\u{E768}"; pub const PAUSE: &str = "\u{E769}"; pub const STOP: &str = "\u{E71A}";
     pub const FILE: &str = "\u{E8A5}"; pub const INFO: &str = "\u{E946}";
     pub const CHECK: &str = "\u{E73E}"; pub const ADD: &str = "\u{E710}"; pub const SAVE: &str = "\u{E74E}"; pub const DOWNLOAD: &str = "\u{E896}";
-    pub const DOWN: &str = "\u{E70D}"; pub const RIGHT: &str = "\u{E76C}";
 }
 pub static ICON_RANGES: &[u32] = &[0xE700, 0xE77F, 0xE7A0, 0xE7C0, 0xE80F, 0xE81F, 0xE890, 0xE8C0, 0xE920, 0xE970, 0xEA10, 0xEA20, 0xEA80, 0xEA90, 0xEDA0, 0xEDA8, 0];
 
@@ -42,11 +41,11 @@ pub struct Fonts { pub body: FontId, pub bold: FontId, pub title: FontId, pub hu
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(usize)]
-pub enum Page { Overview, Smart, Full, Custom, Realtime, Lab, Archive, Exe, Network, Ransomware, Quarantine, History, Intel, Updates, Settings }
-pub const PAGES: [(Page, &str, &str); 15] = [
-    (Page::Overview, ic::HOME, "Overview"), (Page::Smart, ic::SCAN, "Smart Scan"), (Page::Full, ic::DRIVE, "Full Scan"), (Page::Custom, ic::FOLDER, "Custom Scan"),
-    (Page::Realtime, ic::SHIELD, "Real-Time Protection"), (Page::Lab, ic::LAB, "Threat Laboratory"), (Page::Archive, ic::ZIP, "Archive Explorer"), (Page::Exe, ic::CHIP, "Executable Analyzer"),
-    (Page::Network, ic::NET, "Network Monitor"), (Page::Ransomware, ic::LOCK, "Ransomware Protection"), (Page::Quarantine, ic::BOX, "Quarantine"), (Page::History, ic::HISTORY, "Detection History"),
+pub enum Page { Overview, Smart, Realtime, Exe, Ransomware, Quarantine, History, Intel, Updates, Settings }
+pub const PAGES: [(Page, &str, &str); 10] = [
+    (Page::Overview, ic::HOME, "Overview"), (Page::Smart, ic::SCAN, "Smart Scan"),
+    (Page::Realtime, ic::SHIELD, "Real-Time Protection"), (Page::Exe, ic::CHIP, "Executable Analyzer"),
+    (Page::Ransomware, ic::LOCK, "Ransomware Protection"), (Page::Quarantine, ic::BOX, "Quarantine"), (Page::History, ic::HISTORY, "Detection History"),
     (Page::Intel, ic::GLOBE, "Threat Intelligence"), (Page::Updates, ic::UPDATE, "Updates"), (Page::Settings, ic::GEAR, "Settings"),
 ];
 
@@ -85,16 +84,10 @@ pub struct App {
     pub lab: Option<Box<Lab>>,
     pub lab_busy: bool,
     pub lab_error: Option<String>,
-    pub lab_member: Option<usize>,
-    pub lab_tab: usize,
     pub exe_tab: usize,
-    pub folded: std::collections::HashSet<String>,
     pub search: String,
-    pub password: String,
     pub input_ext: String,
     pub input_domain: String,
-    pub conns: Vec<Conn>,
-    pub conns_at: Option<Instant>,
     pub toasts: Vec<Toast>,
     pub balloons: Vec<(Level, String, String)>,
     pub bell: bool,
@@ -395,17 +388,16 @@ impl App {
     pub fn begin_scan(&mut self, name: &str, t: Targets) {
         if self.scanning() { return self.toast(Level::Info, "A scan is already running", "Cancel it first, or wait for it to finish.".into()) }
         self.scan = Some(start_scan(name, t, &self.prefs, self.tx.clone()));
-        if !matches!(self.page, Page::Smart | Page::Full | Page::Custom) { self.go(Page::Smart) }
+        self.go(Page::Smart)
     }
-    pub fn open_file(&mut self, p: &std::path::Path, password: Option<String>) {
+    pub fn open_file(&mut self, p: &std::path::Path) {
         if self.lab_busy { return }
         self.lab_busy = true;
         self.lab_error = None;
-        self.lab_member = None;
-        analyze(p, password, self.tx.clone());
+        analyze(p, self.tx.clone());
     }
     pub fn dropped(&mut self, paths: Vec<PathBuf>) {
-        match self.page { Page::Lab | Page::Archive | Page::Exe if paths[0].is_file() => self.open_file(&paths[0].clone(), None), _ => { self.go(Page::Custom); self.begin_scan("Custom scan", Targets::Paths(paths)) } }
+        if self.page == Page::Exe && paths[0].is_file() { self.open_file(&paths[0]) } else { self.begin_scan("File scan", Targets::Paths(paths)) }
     }
     pub fn set_protection(&mut self, on: bool) {
         self.edit_config(|c| c.downloads.enabled = on);
@@ -438,8 +430,7 @@ impl App {
                 Msg::Protection(v) => self.guard_live = v && self.guard.is_some(),
                 Msg::Ransomware(v) => self.ransom_live = v && self.ransom.is_some(),
                 Msg::Info { rules, hashes } => self.info = Some((rules, hashes)),
-                Msg::Net(c) => self.conns = c,
-                Msg::Lab(r) => { self.lab_busy = false; match r { Ok(l) => { self.lab = Some(l); self.password.clear() } Err(e) => { self.lab_error = Some(e.clone()); self.toast(Level::Warn, "The file could not be analysed", e) } } }
+                Msg::Lab(r) => { self.lab_busy = false; match r { Ok(l) => self.lab = Some(l), Err(e) => { self.lab_error = Some(e.clone()); self.toast(Level::Warn, "The file could not be analysed", e) } } }
                 Msg::Update(r) => { self.update_busy = false; self.update_state = match r { Ok(Some(u)) => { let t = format!("Version {} is available ({})", u.version, bytes(u.size)); self.toast(Level::Info, "Update available", t.clone()); self.update = Some(u); t } Ok(None) => "You have the latest version.".into(), Err(e) => format!("Could not check: {e}") } }
                 Msg::UpdateReady(r) => { self.update_busy = false; match r { Ok(v) => { self.verified = Some(v); self.update_state = "Downloaded, and the signature is valid.".into(); self.question(Ask::InstallUpdate) } Err(e) => self.update_state = format!("Not installed: {e}") } }
                 Msg::ScanDone => self.scan_done(),
@@ -457,11 +448,6 @@ impl App {
             let _ = self.sys.refresh_cpu_usage();
             let _ = self.sys.refresh_memory();
             self.usage = (self.sys.global_cpu_usage(), self.sys.used_memory() as f32 / self.sys.total_memory().max(1) as f32 * 100.0);
-        }
-        if self.page == Page::Network && self.conns_at.is_none_or(|t| t.elapsed() > Duration::from_secs(4)) {
-            self.conns_at = Some(Instant::now());
-            let tx = self.tx.clone();
-            std::thread::spawn(move || { let _ = tx.send(Msg::Net(connections())); });
         }
     }
     fn scan_done(&mut self) {
@@ -482,16 +468,10 @@ impl App {
     fn picked(&mut self, k: Pick, p: Vec<PathBuf>) {
         let Some(first) = p.first().cloned() else { return };
         match k {
-            Pick::Scan => { self.go(Page::Custom); self.begin_scan("Custom scan", Targets::Paths(p)) }
-            Pick::Lab | Pick::Archive | Pick::Exe => self.open_file(&first, None),
+            Pick::Exe => self.open_file(&first),
             Pick::Exclusion => { if !self.prefs.exclusions.contains(&first) { self.prefs.exclusions.push(first) } self.save() }
             Pick::Protected => { if !self.prefs.protected.contains(&first) { self.prefs.protected.push(first) } let on = self.prefs.ransomware; self.set_ransomware(on) }
             Pick::Watch => { self.edit_config(|c| { let mut f = c.downloads.watched(); if !f.contains(&first) { f.push(first) } c.downloads.folders = f }); if self.cfg.downloads.enabled { self.set_protection(true) } }
-            Pick::ExtractTo(m) => {
-                let Some(l) = &self.lab else { return };
-                let (arc, pw, tx) = (PathBuf::from(&l.report.path), l.password.clone(), self.tx.clone());
-                std::thread::spawn(move || { let _ = tx.send(match extract(&arc, &m, pw.as_deref(), &first) { Ok(p) => Msg::Toast(Level::Good, "File extracted".into(), p.display().to_string()), Err(e) => Msg::Toast(Level::Warn, "Not extracted".into(), format!("{e:#}")) }); });
-            }
             Pick::Report => {
                 let Some(l) = &self.lab else { return };
                 let r = if first.extension().is_some_and(|e| e.eq_ignore_ascii_case("html")) { Ok(crate::pages::html_report(l).into_bytes()) } else { serde_json::to_vec_pretty(&**l).map_err(anyhow::Error::from) };
@@ -504,12 +484,9 @@ impl App {
         std::thread::spawn(move || {
             let d = rfd::FileDialog::new();
             let p = match &k {
-                Pick::Exclusion | Pick::Protected | Pick::Watch | Pick::ExtractTo(_) => d.pick_folder().into_iter().collect(),
-                Pick::Scan => d.pick_folders().unwrap_or_default(),
+                Pick::Exclusion | Pick::Protected | Pick::Watch => d.pick_folder().into_iter().collect(),
                 Pick::Report => d.add_filter("Web page", &["html"]).add_filter("JSON", &["json"]).set_file_name("borealis-report.html").save_file().into_iter().collect(),
-                Pick::Archive => d.add_filter("Archives", &["zip", "tar", "gz", "tgz", "bz2", "jar", "apk", "docx", "xlsx", "pptx"]).add_filter("All files", &["*"]).pick_file().into_iter().collect(),
                 Pick::Exe => d.add_filter("Programs", &["exe", "dll", "sys", "scr", "ocx", "cpl"]).add_filter("All files", &["*"]).pick_file().into_iter().collect(),
-                Pick::Lab => d.pick_file().into_iter().collect(),
             };
             let _ = tx.send(Msg::Picked(k, p));
         });
@@ -598,7 +575,7 @@ impl App {
         let mut flip = false;
         ui.child_window("side").size([z[0], z[1] - 12.0 * s]).flags(WindowFlags::NO_SCROLLBAR | WindowFlags::NO_BACKGROUND).build(|| {
             let o = ui.cursor_screen_pos();
-            let h = ((z[1] - 12.0 * s) / 16.0).clamp(34.0 * s, 46.0 * s);
+            let h = ((z[1] - 12.0 * s) / (PAGES.len() + 1) as f32).clamp(34.0 * s, 46.0 * s);
             let sel = self.anim(ui, "nav-sel", self.page as usize as f32);
             let q = [o[0] + 8.0 * s, o[1] + (sel + 1.0) * h + 2.0 * s];
             {

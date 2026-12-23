@@ -49,7 +49,7 @@ impl Test<'_> {
     }
     fn nav(&self, i: usize) {
         let (s, size) = app(|a| (a.s, a.size));
-        let h = ((size[1] - (46.0 + 28.0 + 8.0 + 12.0) * s) / 16.0).clamp(34.0 * s, 46.0 * s);
+        let h = ((size[1] - (46.0 + 28.0 + 8.0 + 12.0) * s) / (PAGES.len() + 1) as f32).clamp(34.0 * s, 46.0 * s);
         self.click(40.0 * s, (46.0 + 4.0 + 6.0) * s + (i as f32 + 0.5) * h);
     }
 
@@ -66,6 +66,15 @@ impl Test<'_> {
 
         // Off for now: it would take the marked file before the scan sees it.
         app(|a| a.set_protection(false));
+        // The mouse is always the arrow, even right after a resize arrow at the window edge.
+        for hit in [HTBOTTOM, HTTOP, HTLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT] {
+            let ok = unsafe {
+                SetCursor(LoadCursorW(None, IDC_SIZENS).ok());
+                SendMessageW(self.h, WM_SETCURSOR, Some(WPARAM(self.h.0 as usize)), Some(LPARAM(hit as isize)));
+                GetCursor() == LoadCursorW(None, IDC_ARROW).unwrap()
+            };
+            self.check(&format!("normal mouse arrow at window area {hit}"), ok);
+        }
         // Scanning. "marked.bin" is a harmless file whose hash is put on the test block list.
         let many = d.join("files");
         std::fs::create_dir_all(&many).unwrap();
@@ -116,23 +125,20 @@ impl Test<'_> {
         std::fs::write(watched.join("arrives.bin"), b"harmless Borealis self-test file").unwrap();
         self.check("live protection quarantines an arriving marked file", self.until(30, |_| !d.join("watched/arrives.bin").exists()));
 
-        // Laboratory
+        // Executable Analyzer
         let exe = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("System32\\notepad.exe");
-        app(|a| { a.go(Page::Lab); a.open_file(&exe, None) });
-        self.check("the laboratory analyses a program", self.until(60, |a| !a.lab_busy && a.lab.as_ref().is_some_and(|l| l.pe.is_some() && !l.disasm.is_empty())));
-        for (p, name) in [(Page::Lab, "lab"), (Page::Exe, "exe")] {
-            app(|a| a.go(p));
-            for t in 0..8 { app(|a| { a.lab_tab = t; a.exe_tab = t }); self.spin(260); let c = self.picture(&format!("{name}-tab{t}")); self.check(&format!("{name} tab {t} draws ({c} colours)"), c > 150) }
-            app(|a| { a.lab_tab = 0; a.exe_tab = 0 });
-        }
+        app(|a| { a.go(Page::Exe); a.open_file(&exe) });
+        self.check("the analyzer reads a program", self.until(60, |a| !a.lab_busy && a.lab.as_ref().is_some_and(|l| l.pe.is_some() && !l.disasm.is_empty())));
+        for t in 0..9 { app(|a| a.exe_tab = t); self.spin(260); let c = self.picture(&format!("exe-tab{t}")); self.check(&format!("exe tab {t} draws ({c} colours)"), c > 150) }
+        app(|a| a.exe_tab = 0);
         let zip = d.join("sample.zip");
         if zip.exists() {
-            app(|a| { a.lab = None; a.go(Page::Archive); a.open_file(&zip, None) });
-            self.check("the archive opens", self.until(60, |a| !a.lab_busy && a.lab.as_ref().is_some_and(|l| l.report.members.len() >= 2)));
+            app(|a| { a.lab = None; a.open_file(&zip) });
+            self.check("a file that is not a program still shows its findings", self.until(60, |a| !a.lab_busy && a.lab.as_ref().is_some_and(|l| l.report.members.len() >= 2)));
             self.spin(300);
-            self.picture("archive");
+            self.picture("not-a-program");
         }
-        app(|a| a.open_file(&d.join("nope.bin"), None));
+        app(|a| a.open_file(&d.join("nope.bin")));
         self.check("a missing file gives an error message", self.until(30, |a| !a.lab_busy && a.lab_error.is_some()));
         app(|a| a.bell = true);
         self.spin(400);

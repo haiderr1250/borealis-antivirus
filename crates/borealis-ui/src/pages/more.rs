@@ -102,34 +102,6 @@ impl App {
         y - p[1] + 12.0 * s
     }
 
-    pub(super) fn network(&mut self, ui: &Ui, p: P, z: P) -> f32 {
-        let s = self.s;
-        let hh = self.heading(ui, p, z[0], "Network Monitor", "The TCP connections of this computer right now, and the program behind each. This is a list to look at: Borealis does not block or judge connections.");
-        let y = p[1] + hh;
-        let h = (z[1] - hh - 20.0 * s).max(320.0 * s);
-        self.card(ui, [p[0], y], [z[0], h]);
-        let mut q = std::mem::take(&mut self.search);
-        self.field(ui, "netq", [p[0] + 16.0 * s, y + 12.0 * s], 280.0 * s, "Search program or address", &mut q, false);
-        let f = q.trim().to_lowercase();
-        self.search = q;
-        let l: Vec<&Conn> = self.conns.iter().filter(|c| f.is_empty() || c.process.to_lowercase().contains(&f) || c.remote.contains(&f) || c.local.contains(&f)).collect();
-        let on = self.conns.iter().filter(|c| c.state == "Connected").count();
-        self.text(ui, [p[0] + 316.0 * s, y + 18.0 * s], self.fonts.small, self.dim(), if self.conns_at.is_none() || self.conns.is_empty() { "Reading...".into() } else { format!("{on} connected, {} in total, refreshed every 4 seconds", self.conns.len()) });
-        let w = z[0] - 28.0 * s;
-        let c = [14.0 * s, w * 0.27, w * 0.36, w * 0.62, w * 0.87];
-        for (x, t) in c.iter().zip(["Program", "ID", "This computer", "Remote address", "State"]) { self.text(ui, [p[0] + 14.0 * s + x, y + 54.0 * s], self.fonts.small, self.dim(), t); }
-        self.rows(ui, "net", [p[0] + 14.0 * s, y + 76.0 * s], [z[0] - 22.0 * s, h - 88.0 * s], l.len(), 34.0 * s, |i, q, w| {
-            let r = l[i];
-            self.row_back(ui, q, w, 34.0 * s, false);
-            for (k, t) in [&r.process, &r.pid.to_string(), &r.local, &r.remote].into_iter().enumerate() {
-                let t = self.fit(ui, self.fonts.body, t, c[k + 1] - c[k] - 10.0 * s);
-                self.text(ui, [q[0] + c[k], q[1] + 6.0 * s], self.fonts.body, if k == 0 { self.text_col() } else { self.dim() }, t);
-            }
-            self.pill(ui, [q[0] + c[4], q[1] + 5.0 * s], match r.state { "Connected" => GREEN, "Listening" => BLUE, _ => self.dim() }, r.state);
-        });
-        hh + h + 12.0 * s
-    }
-
     pub(super) fn ransomware(&mut self, ui: &Ui, p: P, z: P) -> f32 {
         let s = self.s;
         let w = z[0];

@@ -1,4 +1,4 @@
-//! The fifteen pages. Everything shown here comes from the engine, the log or Windows.
+//! The pages. Everything shown here comes from the engine, the log or Windows.
 mod lab;
 mod more;
 mod scan;
@@ -13,12 +13,9 @@ use imgui::Ui;
 pub fn page(app: &mut App, ui: &Ui, p: P, z: P) -> f32 {
     match app.page {
         Page::Overview => app.overview(ui, p, z),
-        Page::Smart | Page::Full | Page::Custom => app.scan_page(ui, p, z),
+        Page::Smart => app.scan_page(ui, p, z),
         Page::Realtime => app.realtime(ui, p, z),
-        Page::Lab => app.lab_page(ui, p, z),
-        Page::Archive => app.archive_page(ui, p, z),
         Page::Exe => app.exe_page(ui, p, z),
-        Page::Network => app.network(ui, p, z),
         Page::Ransomware => app.ransomware(ui, p, z),
         Page::Quarantine => app.quarantine_page(ui, p, z),
         Page::History => app.history_page(ui, p, z),

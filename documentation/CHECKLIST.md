@@ -1,7 +1,7 @@
 # Development checklist
 
 ## Working and tested
-- Native window (Dear ImGui, DirectX 11, no console) with 15 pages, dark and light theme, tray icon.
+- Native window (Dear ImGui, DirectX 11, no console) with 10 pages, dark and light theme, tray icon.
   `scripts\selftest.ps1` drives the real window: navigation, scan, pause, resume, cancel, quarantine,
   restore, live protection, file analysis, settings, resizing, tray and closing all passed.
 - Starts with a damaged settings file
@@ -31,7 +31,7 @@
 - ELF, Mach-O, MSI and .NET internals
 - Registry and process memory monitoring, USB scanning
 - Threat intelligence feeds and threat database updates
-- Isolation for normal scans: only the laboratory's analysis runs in its own process, without a sandbox
+- Isolation for normal scans: only the Executable Analyzer's work runs in its own process, without a sandbox
 - Scan cache
 - Fuzzing campaign, detection-rate and comparative testing, dependency audit
 

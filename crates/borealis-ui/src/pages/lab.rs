@@ -1,4 +1,4 @@
-//! Threat Laboratory, Archive Explorer and Executable Analyzer. Files are read, never run.
+//! Executable Analyzer. Files are read, never run.
 use super::*;
 
 fn kind_text(k: &EvidenceKind) -> (&'static str, C) {
@@ -8,9 +8,6 @@ fn kind_text(k: &EvidenceKind) -> (&'static str, C) {
         EvidenceKind::Limitation => ("Could not be checked", BLUE),
     }
 }
-/// (depth, short name) of a member path such as `a.zip > docs/b.txt`.
-fn place(path: &str) -> (usize, &str) { (path.matches(" > ").count(), path.rsplit(" > ").next().unwrap_or(path)) }
-
 fn esc(t: &str) -> String { t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;") }
 
 pub fn html_report(l: &Lab) -> String {
@@ -64,83 +61,24 @@ impl App {
         52.0 * s
     }
 
-    pub(super) fn lab_page(&mut self, ui: &Ui, p: P, z: P) -> f32 {
-        let s = self.s;
-        let mut y = p[1] + self.heading(ui, p, z[0], "Threat Laboratory", "Takes a file apart without ever running it.");
-        let bottom = p[1] + z[1].max(560.0 * s) - 20.0 * s;
-        if self.lab.is_none() || self.lab_busy {
-            self.need_file(ui, [p[0], y], [z[0], bottom - y], Pick::Lab, ic::LAB, "Any file up to 1 GB. It is opened for reading only.");
-            return bottom - p[1] + 12.0 * s;
-        }
-        y += self.lab_bar(ui, [p[0], y], z[0], Pick::Lab);
-        let g = 12.0 * s;
-        let (lw, rw) = (z[0] * 0.21, z[0] * 0.29);
-        let cw = z[0] - lw - rw - 2.0 * g;
-        let h = bottom - y;
-        self.lab_tree(ui, [p[0], y], [lw, h]);
-        self.lab_code(ui, [p[0] + lw + g, y], [cw, h]);
-        self.lab_verdict(ui, [p[0] + lw + cw + 2.0 * g, y], [rw, h]);
-        bottom - p[1] + 12.0 * s
-    }
-
-    fn lab_tree(&mut self, ui: &Ui, p: P, z: P) {
-        let s = self.s;
-        self.card(ui, p, z);
-        let l = self.lab.as_ref().unwrap();
-        self.text(ui, [p[0] + 14.0 * s, p[1] + 14.0 * s], self.fonts.bold, self.text_col(), "Structure");
-        let secs = l.pe.as_ref().map_or(0, |e| e.sections.len());
-        let n = 1 + secs + l.report.members.len();
-        let mut pick = None;
-        self.rows(ui, "tree", [p[0] + 8.0 * s, p[1] + 44.0 * s], [z[0] - 12.0 * s, z[1] - 54.0 * s], n, 32.0 * s, |i, p, w| {
-            let sec = i > 0 && i <= secs;
-            let m = (i > secs).then(|| i - 1 - secs);
-            let selected = !sec && self.lab_member == m;
-            self.row_back(ui, p, w, 32.0 * s, selected);
-            let (depth, name, col) = match m {
-                Some(m) => { let m = &l.report.members[m]; let (d, n) = place(&m.path); (d + 1, n.to_string(), risk_color(m.score)) }
-                None if sec => { let e = &l.pe.as_ref().unwrap().sections[i - 1]; (1, format!("{}   {:.1}", e.name, e.entropy), PURPLE) }
-                None => (0, name_of(&l.report.path).to_string(), risk_color(l.report.score)),
-            };
-            let x = p[0] + 10.0 * s + depth.min(6) as f32 * 12.0 * s;
-            ui.get_window_draw_list().add_circle([x + 3.0 * s, p[1] + 16.0 * s], 3.0 * s, col).filled(true).build();
-            let t = self.fit(ui, self.fonts.small, &name, p[0] + w - x - 24.0 * s);
-            self.text(ui, [x + 12.0 * s, p[1] + 7.0 * s], self.fonts.small, self.text_col(), t);
-            ui.set_cursor_screen_pos(p);
-            if ui.invisible_button(format!("t{i}"), [w, 32.0 * s]) && !sec { pick = Some(m) }
-            if sec { self.tip(ui, "A section of the program. The number is its entropy, from 0 (plain) to 8 (random-looking, so compressed or encrypted).") }
-        });
-        if let Some(m) = pick { self.lab_member = m }
-    }
-
-    fn lab_code(&mut self, ui: &Ui, p: P, z: P) {
-        let s = self.s;
-        self.card(ui, p, z);
-        let mut tab = self.lab_tab;
-        self.tabs(ui, "labtab", [p[0] + 10.0 * s, p[1] + 10.0 * s], &["Pseudocode", "Disassembly", "Hex", "Strings"], &mut tab);
-        self.lab_tab = tab;
-        self.code_view(ui, "labcode", [p[0] + 10.0 * s, p[1] + 50.0 * s], [z[0] - 18.0 * s, z[1] - 60.0 * s], tab);
-    }
-
-    /// 0 pseudocode, 1 disassembly, 2 hex, 3 strings. With search and line numbers.
+    /// 0 pseudocode, 1 disassembly, 3 strings. With search and line numbers.
     fn code_view(&mut self, ui: &Ui, id: &str, p: P, z: P, tab: usize) {
         let s = self.s;
         let mut q = std::mem::take(&mut self.search);
-        if tab != 2 { self.field(ui, "codesearch", p, z[0].min(320.0 * s), "Search", &mut q, false); }
+        self.field(ui, "codesearch", p, z[0].min(320.0 * s), "Search", &mut q, false);
         let l = self.lab.as_ref().unwrap();
         let note = match tab {
             0 => "An approximate line-by-line reading of the code at the start of the program. It is not a full decompiler.",
             1 => "Machine code from where the program starts. Up to 4,000 instructions.",
-            2 => "The first 1 MB of the file.",
             _ => "Readable text found in the file.",
         };
-        let nx = if tab == 2 { p[0] } else { p[0] + z[0].min(320.0 * s) + 12.0 * s };
+        let nx = p[0] + z[0].min(320.0 * s) + 12.0 * s;
         let t = self.fit(ui, self.fonts.small, note, p[0] + z[0] - nx);
         self.text(ui, [nx, p[1] + 7.0 * s], self.fonts.small, self.dim(), t);
-        let empty = vec![];
-        let lines: &Vec<String> = match tab { 0 => &l.pseudo, 1 => &l.disasm, 3 => &l.strings, _ => &empty };
+        let lines: &Vec<String> = match tab { 0 => &l.pseudo, 1 => &l.disasm, _ => &l.strings };
         let find = q.trim().to_lowercase();
-        let hits: Option<Vec<usize>> = (tab != 2 && !find.is_empty()).then(|| lines.iter().enumerate().filter(|(_, t)| t.to_lowercase().contains(&find)).map(|(i, _)| i).collect());
-        let n = if tab == 2 { l.head.len().div_ceil(16) } else { hits.as_ref().map_or(lines.len(), Vec::len) };
+        let hits: Option<Vec<usize>> = (!find.is_empty()).then(|| lines.iter().enumerate().filter(|(_, t)| t.to_lowercase().contains(&find)).map(|(i, _)| i).collect());
+        let n = hits.as_ref().map_or(lines.len(), Vec::len);
         let (ap, az) = ([p[0], p[1] + 42.0 * s], [z[0], z[1] - 42.0 * s]);
         if n == 0 {
             let t = if hits.is_some() { "No line contains that." } else if tab < 2 { "This file has no native Windows code to read." } else { "Nothing to show." };
@@ -149,15 +87,6 @@ impl App {
             let cw = self.measure(ui, self.fonts.mono, "0000000000")[0] / 10.0;
             self.rows(ui, id, ap, az, n, 20.0 * s, |i, p, w| {
                 let col = |v: f32| p[0] + v * cw;
-                if tab == 2 {
-                    let b = &l.head[i * 16..(i * 16 + 16).min(l.head.len())];
-                    self.text(ui, [col(0.0), p[1]], self.fonts.mono, self.dim(), format!("{:08X}", i * 16));
-                    let hex: String = b.iter().enumerate().map(|(k, v)| format!("{v:02X}{}", if k == 7 { "  " } else { " " })).collect();
-                    self.text(ui, [col(10.0), p[1]], self.fonts.mono, self.text_col(), hex);
-                    let asc: String = b.iter().map(|v| if (32..127).contains(v) { *v as char } else { '.' }).collect();
-                    self.text(ui, [col(60.0), p[1]], self.fonts.mono, self.ok_col(), asc);
-                    return;
-                }
                 let k = hits.as_ref().map_or(i, |h| h[i]);
                 self.text(ui, [col(0.0), p[1]], self.fonts.mono, a(self.dim(), 0.7), format!("{:>5}", k + 1));
                 let max = ((w / cw) as usize).saturating_sub(8);
@@ -191,116 +120,6 @@ impl App {
         }
     }
 
-    fn lab_verdict(&mut self, ui: &Ui, p: P, z: P) {
-        self.card(ui, p, z);
-        let s = self.s;
-        let l = self.lab.as_ref().unwrap();
-        let r = self.lab_member.and_then(|i| l.report.members.get(i)).unwrap_or(&l.report);
-        ui.set_cursor_screen_pos([p[0] + 14.0 * s, p[1] + 10.0 * s]);
-        ui.child_window("verdict").size([z[0] - 20.0 * s, z[1] - 20.0 * s]).build(|| {
-            let q = ui.cursor_screen_pos();
-            let w = ui.content_region_avail()[0] - 8.0 * s;
-            let mut y = q[1] + 6.0 * s;
-            let c = [q[0] + 40.0 * s, y + 38.0 * s];
-            self.arc(ui, c, 32.0 * s, 0.0, 6.2832, a(self.dim(), 0.2), a(self.dim(), 0.2), 7.0 * s);
-            let up = -std::f32::consts::FRAC_PI_2;
-            if r.score > 0 { self.arc(ui, c, 32.0 * s, up, up + 6.2832 * r.score as f32 / 100.0, BLUE, risk_color(r.score), 7.0 * s) }
-            let sc = r.score.to_string();
-            let m = self.measure(ui, self.fonts.bold, &sc);
-            self.text(ui, [c[0] - m[0] / 2.0, c[1] - m[1] / 2.0], self.fonts.bold, self.text_col(), sc);
-            self.wrapped(ui, [q[0] + 88.0 * s, y + 14.0 * s], w - 88.0 * s, self.fonts.bold, self.text_col(), verdict(r));
-            self.text(ui, [q[0] + 88.0 * s, y + 50.0 * s], self.fonts.small, self.dim(), format!("{} risk score", risk_label(r.score)));
-            y += 92.0 * s;
-            for (k, v) in [("Type", r.file_type.clone()), ("Size", bytes(r.size)), ("Signature", if self.lab_member.is_some() { "Not checked for inner files".into() } else { l.signature.clone() })] {
-                self.pair(ui, [q[0], y], w, k, &v, self.text_col());
-                y += 26.0 * s;
-            }
-            for (k, v) in [("SHA-256", &r.sha256), ("BLAKE3", &r.blake3)] {
-                self.text(ui, [q[0], y], self.fonts.small, self.dim(), k);
-                if !v.is_empty() && self.button_at(ui, &format!("copy{k}"), [q[0] + w - 58.0 * s, y - 2.0 * s], [58.0 * s, 24.0 * s], "", "Copy", NONE, true) { ui.set_clipboard_text(v) }
-                let t = if v.is_empty() { "Not available".into() } else { self.fit(ui, self.fonts.mono, v, w) };
-                self.text(ui, [q[0], y + 24.0 * s], self.fonts.mono, self.text_col(), t);
-                y += 54.0 * s;
-            }
-            self.text(ui, [q[0], y + 4.0 * s], self.fonts.bold, self.text_col(), "Why this result");
-            y += 34.0 * s;
-            if r.evidence.is_empty() { y += self.wrapped(ui, [q[0], y], w, self.fonts.body, self.dim(), "No rule or check raised anything. That is a good sign, but it is not proof that the file is safe.") + 10.0 * s }
-            for e in &r.evidence {
-                let (t, c) = kind_text(&e.kind);
-                self.pill(ui, [q[0], y], c, t);
-                y += 28.0 * s;
-                y += self.wrapped(ui, [q[0], y], w, self.fonts.bold, self.text_col(), &e.name) + 3.0 * s;
-                y += self.wrapped(ui, [q[0], y], w, self.fonts.body, self.dim(), &e.detail) + 16.0 * s;
-            }
-            ui.set_cursor_screen_pos(q);
-            ui.dummy([w, y - q[1]]);
-        });
-    }
-
-    // ------------------------------------------------------------ archives
-    pub(super) fn archive_page(&mut self, ui: &Ui, p: P, z: P) -> f32 {
-        let s = self.s;
-        let mut y = p[1] + self.heading(ui, p, z[0], "Archive Explorer", "Looks inside ZIP, TAR, GZIP and BZIP2 files, including archives inside archives. RAR, 7Z, XZ, CAB and ISO are recognised, but not opened yet.");
-        let bottom = p[1] + z[1].max(520.0 * s) - 20.0 * s;
-        if self.lab.is_none() || self.lab_busy {
-            self.need_file(ui, [p[0], y], [z[0], bottom - y], Pick::Archive, ic::ZIP, "Nothing is unpacked to your disk while looking inside.");
-            return bottom - p[1] + 12.0 * s;
-        }
-        y += self.lab_bar(ui, [p[0], y], z[0], Pick::Archive);
-        // locked archives
-        let locked = |r: &FileReport| r.evidence.iter().any(|e| e.name.to_lowercase().contains("password") || e.name.to_lowercase().contains("encrypt") && e.kind == EvidenceKind::Limitation);
-        let l = self.lab.as_ref().unwrap();
-        if locked(&l.report) || l.report.members.iter().any(locked) {
-            self.card(ui, [p[0], y], [z[0], 58.0 * s]);
-            self.text(ui, [p[0] + 18.0 * s, y + 19.0 * s], self.fonts.body, self.text_col(), "Some files need a password.");
-            let mut pw = std::mem::take(&mut self.password);
-            let enter = self.field(ui, "arcpw", [p[0] + 250.0 * s, y + 13.0 * s], 240.0 * s, "Password", &mut pw, true);
-            let go = self.button_at(ui, "arcpwgo", [p[0] + 504.0 * s, y + 11.0 * s], [96.0 * s, 36.0 * s], "", "Unlock", GREEN, !pw.is_empty());
-            self.password = pw.clone();
-            if (enter || go) && !pw.is_empty() { let f = std::path::PathBuf::from(&self.lab.as_ref().unwrap().report.path); self.open_file(&f, Some(pw)); return bottom - p[1] }
-            y += 70.0 * s;
-        }
-        self.card(ui, [p[0], y], [z[0], bottom - y]);
-        let l = self.lab.as_ref().unwrap();
-        let m = &l.report.members;
-        if m.is_empty() {
-            let why = l.report.evidence.iter().find(|e| e.kind == EvidenceKind::Limitation).map_or("This file is not an archive Borealis can open, or it is empty.".into(), |e| format!("{}: {}", e.name, e.detail));
-            self.empty(ui, [p[0], y], [z[0], bottom - y], ic::ZIP, "No contents to show", &why);
-            return bottom - p[1] + 12.0 * s;
-        }
-        let parent = |i: usize| m.get(i + 1).is_some_and(|n| n.path.starts_with(&format!("{} > ", m[i].path))) || i > 0 && m[i - 1].path.starts_with(&format!("{} > ", m[i].path));
-        let shown: Vec<usize> = (0..m.len()).filter(|i| !self.folded.iter().any(|f| m[*i].path.starts_with(&format!("{f} > ")))).collect();
-        // column positions, from the right
-        let c = [z[0] - 560.0 * s, z[0] - 420.0 * s, z[0] - 330.0 * s, z[0] - 240.0 * s, z[0] - 118.0 * s];
-        for (x, t) in [(20.0 * s, "Name"), (c[0], "Result"), (c[1], "Packed"), (c[2], "Size"), (c[3], "SHA-256")] { self.text(ui, [p[0] + x, y + 14.0 * s], self.fonts.small, self.dim(), t); }
-        let (mut fold, mut take) = (None, None);
-        self.rows(ui, "arc", [p[0] + 8.0 * s, y + 38.0 * s], [z[0] - 14.0 * s, bottom - y - 48.0 * s], shown.len(), 40.0 * s, |k, q, w| {
-            let i = shown[k];
-            let r = &m[i];
-            self.row_back(ui, q, w, 40.0 * s, false);
-            let (d, n) = place(&r.path);
-            let x = q[0] + 12.0 * s + d.min(8) as f32 * 18.0 * s;
-            if parent(i) {
-                ui.set_cursor_screen_pos([x - 6.0 * s, q[1] + 4.0 * s]);
-                if ui.invisible_button(format!("fold{i}"), [30.0 * s, 32.0 * s]) { fold = Some(r.path.clone()) }
-                self.text(ui, [x, q[1] + 12.0 * s], self.fonts.icon, self.text_col(), if self.folded.contains(&r.path) { ic::RIGHT } else { ic::DOWN });
-            } else { self.text(ui, [x, q[1] + 11.0 * s], self.fonts.icon, self.dim(), ic::FILE); }
-            let base = p[0];
-            let t = self.fit(ui, self.fonts.body, n, base + c[0] - x - 40.0 * s);
-            self.text(ui, [x + 26.0 * s, q[1] + 9.0 * s], self.fonts.body, self.text_col(), t);
-            self.pill(ui, [base + c[0], q[1] + 8.0 * s], risk_color(r.score), match r.status { Status::NoIndicators => "Clean checks", Status::NotFullyInspected => "Partly checked", _ => verdict(r) });
-            let packed = l.compressed.get(&r.path).map_or("-".into(), |v| bytes(*v));
-            self.text(ui, [base + c[1], q[1] + 10.0 * s], self.fonts.small, self.dim(), packed);
-            self.text(ui, [base + c[2], q[1] + 10.0 * s], self.fonts.small, self.dim(), bytes(r.size));
-            self.text(ui, [base + c[3], q[1] + 10.0 * s], self.fonts.mono, self.dim(), if r.sha256.is_empty() { "-".into() } else { format!("{}...", &r.sha256[..10]) });
-            if self.button_at(ui, &format!("ex{i}"), [base + c[4], q[1] + 4.0 * s], [84.0 * s, 30.0 * s], "", "Extract", NONE, !r.is_threat() && !r.sha256.is_empty()) { take = Some(r.path.clone()) }
-            if r.is_threat() { self.tip(ui, "Flagged files are not extracted.") }
-        });
-        if let Some(f) = fold && !self.folded.remove(&f) { self.folded.insert(f); }
-        if let Some(t) = take { self.pick(Pick::ExtractTo(t)) }
-        bottom - p[1] + 12.0 * s
-    }
-
     // --------------------------------------------------------- executables
     pub(super) fn exe_page(&mut self, ui: &Ui, p: P, z: P) -> f32 {
         let s = self.s;
@@ -313,7 +132,8 @@ impl App {
         y += self.lab_bar(ui, [p[0], y], z[0], Pick::Exe);
         self.card(ui, [p[0], y], [z[0], bottom - y]);
         if self.lab.as_ref().unwrap().pe.is_none() {
-            self.empty(ui, [p[0], y], [z[0], bottom - y], ic::CHIP, "Not a Windows program", "Open an EXE, DLL or driver, or use the Threat Laboratory for other files.");
+            self.text(ui, [p[0] + 20.0 * s, y + 16.0 * s], self.fonts.bold, self.text_col(), "This is not a Windows program, so only the findings are shown.");
+            self.exe_findings(ui, [p[0] + 16.0 * s, y + 54.0 * s], [z[0] - 28.0 * s, bottom - y - 64.0 * s], &self.lab.as_ref().unwrap().report);
             return bottom - p[1] + 12.0 * s;
         }
         let mut tab = self.exe_tab;
@@ -402,7 +222,7 @@ impl App {
     }
     fn exe_findings(&self, ui: &Ui, p: P, z: P, r: &FileReport) {
         let s = self.s;
-        if r.evidence.is_empty() { return self.empty(ui, p, z, ic::CHECK, "Nothing suspicious was found", "No rule or check raised anything. That is not proof that the program is safe.") }
+        if r.evidence.is_empty() { return self.empty(ui, p, z, ic::CHECK, "Nothing suspicious was found", "No rule or check raised anything. That is not proof that the file is safe.") }
         self.rows(ui, "why", p, z, r.evidence.len(), 66.0 * s, |i, q, w| {
             let e = &r.evidence[i];
             self.row_back(ui, q, w, 66.0 * s, false);

@@ -1,4 +1,4 @@
-//! Smart, Full and Custom Scan share one live view.
+//! Smart Scan. Scans from the right-click menu and dropped files show here too.
 use super::*;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -10,19 +10,14 @@ pub fn reasons(r: &FileReport) -> String {
 
 impl App {
     pub(super) fn scan_page(&mut self, ui: &Ui, p: P, z: P) -> f32 {
-        let (title, sub, icon) = match self.page {
-            Page::Full => ("Full Scan", "Checks every file on every fixed drive. This can take hours; you can pause it at any time.", ic::DRIVE),
-            Page::Custom => ("Custom Scan", "Checks only the folders you choose. You can also drop files or folders anywhere on this page.", ic::FOLDER),
-            _ => ("Smart Scan", "Checks the places where unwanted programs usually land, such as downloads, the desktop and startup folders.", ic::SCAN),
-        };
-        let hh = self.heading(ui, p, z[0], title, sub);
+        let hh = self.heading(ui, p, z[0], "Smart Scan", "Checks the places where unwanted programs usually land, such as downloads, the desktop and startup folders. Drop files here to check only those.");
         let q = [p[0], p[1] + hh];
         let zz = [z[0], (z[1] - hh - 20.0 * self.s).max(420.0 * self.s)];
-        match self.scan.clone() { Some(j) => self.scan_live(ui, q, zz, &j), None => self.scan_start(ui, q, zz, icon) }
+        match self.scan.clone() { Some(j) => self.scan_live(ui, q, zz, &j), None => self.scan_start(ui, q, zz) }
         hh + zz[1] + 12.0 * self.s
     }
 
-    fn scan_start(&mut self, ui: &Ui, p: P, z: P, icon: &str) {
+    fn scan_start(&mut self, ui: &Ui, p: P, z: P) {
         let s = self.s;
         self.card(ui, p, z);
         let c = [p[0] + z[0] / 2.0, p[1] + z[1] / 2.0 - 60.0 * s];
@@ -32,12 +27,11 @@ impl App {
         self.arc(ui, c, r, t * 0.5, t * 0.5 + 4.2, a(BLUE, 0.1), GREEN, 5.0 * s);
         self.arc(ui, c, r * 1.16, -t * 0.3, -t * 0.3 + 2.6, a(PURPLE, 0.0), a(PURPLE, 0.7), 2.0 * s);
         if !self.prefs.reduced_motion { *self.busy_anim.borrow_mut() = true }
-        let i = self.measure(ui, self.fonts.icon_big, icon);
-        self.text(ui, [c[0] - i[0] / 2.0, c[1] - i[1] / 2.0], self.fonts.icon_big, self.ok_col(), icon);
-        let label = if self.page == Page::Custom { "Choose folders" } else { "Start scan" };
-        let bw = self.button_width(ui, ic::PLAY, label);
-        if self.button_at(ui, "scan_go", [c[0] - bw / 2.0, c[1] + 138.0 * s], [bw, 44.0 * s], if self.page == Page::Custom { ic::FOLDER } else { ic::PLAY }, label, GREEN, true) {
-            match self.page { Page::Custom => self.pick(Pick::Scan), Page::Full => self.begin_scan("Full scan", Targets::Full), _ => self.begin_scan("Smart scan", Targets::Quick) }
+        let i = self.measure(ui, self.fonts.icon_big, ic::SCAN);
+        self.text(ui, [c[0] - i[0] / 2.0, c[1] - i[1] / 2.0], self.fonts.icon_big, self.ok_col(), ic::SCAN);
+        let bw = self.button_width(ui, ic::PLAY, "Start scan");
+        if self.button_at(ui, "scan_go", [c[0] - bw / 2.0, c[1] + 138.0 * s], [bw, 44.0 * s], ic::PLAY, "Start scan", GREEN, true) {
+            self.begin_scan("Smart scan", Targets::Quick)
         }
         let l = self.prefs.last_scan.as_ref().map_or("No scan has finished yet.".into(), |l| format!("Last: {} {}, {} files, {} finding(s){}", l.name, ago(l.time), l.files, l.found, if l.cancelled { ", cancelled" } else { "" }));
         self.centered(ui, c[0], c[1] + 200.0 * s, self.fonts.small, self.dim(), &l);
@@ -140,7 +134,7 @@ impl App {
         }
         if let Some((k, i)) = act {
             let r = self.findings[i].clone();
-            match k { 0 => { self.go(Page::Lab); self.open_file(std::path::Path::new(&r.path), None) } 1 => self.question(Ask::Trust(r)), _ => self.question(Ask::Quarantine(vec![r])) }
+            match k { 0 => { self.go(Page::Exe); self.open_file(std::path::Path::new(&r.path)) } 1 => self.question(Ask::Trust(r)), _ => self.question(Ask::Quarantine(vec![r])) }
         }
     }
 }

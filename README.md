@@ -7,12 +7,12 @@ The window is drawn with Dear ImGui and DirectX 11: no browser, no console.
 `documentation/CHECKLIST.md` lists what works, what was tested and what is missing.
 
 ## What it does
-- Smart, full and custom scans with pause, resume, cancel and schedules
+- Smart Scan of the usual hiding places, plus dropped files and folders, with pause, resume, cancel and schedules
 - Checks new downloads while the app is open or in the tray
 - Encrypted quarantine with restore
-- File analysis: sections, imports, strings, hex, disassembly and approximate pseudocode
+- File analysis: sections, imports, strings, disassembly and approximate pseudocode
 - Looks inside ZIP, TAR, GZIP and BZIP2 archives
-- Shows running programs' network connections and warns about ransomware-like file changes
+- Warns about ransomware-like file changes
 - Dark and light theme
 
 Files are never uploaded. The app only goes online to check GitHub for updates, when you ask it to.

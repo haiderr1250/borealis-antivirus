@@ -79,11 +79,10 @@ pub enum Msg {
     Update(Result<Option<borealis_updater::Update>, String>),
     UpdateReady(Result<borealis_updater::Verified, String>),
     Picked(Pick, Vec<PathBuf>),
-    Net(Vec<Conn>),
     Info { rules: usize, hashes: usize },
 }
 #[derive(Clone, PartialEq)]
-pub enum Pick { Scan, Lab, Archive, Exe, Exclusion, Protected, Watch, ExtractTo(String), Report }
+pub enum Pick { Exe, Exclusion, Protected, Watch, Report }
 
 pub type Tx = Sender<Msg>;
 
@@ -141,11 +140,7 @@ pub fn quick_targets(cfg: &Config) -> Result<Vec<PathBuf>> {
     Ok(v)
 }
 
-pub fn drives() -> Result<Vec<PathBuf>> {
-    Ok(sysinfo::Disks::new_with_refreshed_list().map_err(|e| anyhow!("cannot list drives: {e:?}"))?.iter().map(|d| d.mount_point().to_path_buf()).collect())
-}
-
-pub enum Targets { Quick, Full, Paths(Vec<PathBuf>) }
+pub enum Targets { Quick, Paths(Vec<PathBuf>) }
 
 pub fn start_scan(name: &str, targets: Targets, prefs: &Prefs, tx: Tx) -> Arc<Scan> {
     let s = Arc::new(Scan {
@@ -167,7 +162,7 @@ fn run_scan(s: &Arc<Scan>, targets: Targets, threads: usize, mut skip: Vec<PathB
     let cfg = Config::load()?;
     let engine = Engine::new(&cfg)?;
     skip.push(data_dir()?.join("quarantine"));
-    let targets = match targets { Targets::Quick => quick_targets(&cfg)?, Targets::Full => drives()?, Targets::Paths(p) => p };
+    let targets = match targets { Targets::Quick => quick_targets(&cfg)?, Targets::Paths(p) => p };
     if !targets.iter().any(|t| t.exists()) { bail!("This file or folder does not exist or cannot be opened.") }
     let walk = |t: &PathBuf| {
         let skip = skip.clone();
@@ -343,25 +338,15 @@ pub struct Lab {
     pub resources: Vec<pe::Resource>,
     pub disasm: Vec<String>,
     pub pseudo: Vec<String>,
-    /// Packed size of each archive member, by path.
-    pub compressed: HashMap<String, u64>,
-    #[serde(skip)]
-    pub head: Vec<u8>,
-    #[serde(skip)]
-    pub password: Option<String>,
 }
-#[derive(Serialize, Deserialize)]
-struct Job { path: PathBuf, password: Option<String> }
-
-pub const HEX_LIMIT: u64 = 1 << 20;
 
 /// Runs in a separate, memory-limited process, so a hostile file cannot crash the app.
-pub fn analyze(path: &Path, password: Option<String>, tx: Tx) {
+pub fn analyze(path: &Path, tx: Tx) {
     let path = path.to_path_buf();
-    std::thread::spawn(move || { let _ = tx.send(Msg::Lab(run_worker(path, password).map(Box::new).map_err(|e| format!("{e:#}")))); });
+    std::thread::spawn(move || { let _ = tx.send(Msg::Lab(run_worker(path).map(Box::new).map_err(|e| format!("{e:#}")))); });
 }
 
-fn run_worker(path: PathBuf, password: Option<String>) -> Result<Lab> {
+fn run_worker(path: PathBuf) -> Result<Lab> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::process::{Command, Stdio};
     use windows::Win32::{Foundation::HANDLE, System::JobObjects::*};
@@ -383,7 +368,7 @@ fn run_worker(path: PathBuf, password: Option<String>) -> Result<Lab> {
         })()
     };
     let _job = match limited { Ok(j) => j, Err(e) => { let _ = child.kill(); return Err(e.context("could not isolate the analysis")) } };
-    child.stdin.take().unwrap().write_all(&serde_json::to_vec(&Job { path: path.clone(), password: password.clone() })?)?;
+    child.stdin.take().unwrap().write_all(&serde_json::to_vec(&path)?)?;
     let mut out = child.stdout.take().unwrap();
     let reader = std::thread::spawn(move || { let mut b = vec![]; out.read_to_end(&mut b).map(|_| b) });
     let start = Instant::now();
@@ -393,10 +378,7 @@ fn run_worker(path: PathBuf, password: Option<String>) -> Result<Lab> {
     }
     let bytes = reader.join().map_err(|_| anyhow!("the analysis output could not be read"))??;
     let res: Result<Lab, String> = serde_json::from_slice(&bytes).context("the file could not be analysed: the isolated process stopped")?;
-    let mut lab = res.map_err(|e| anyhow!(e))?;
-    std::fs::File::open(&path)?.take(HEX_LIMIT).read_to_end(&mut lab.head)?;
-    lab.password = password;
-    Ok(lab)
+    res.map_err(|e| anyhow!(e))
 }
 
 pub fn worker_main() {
@@ -405,25 +387,22 @@ pub fn worker_main() {
     let _ = std::io::stdout().write_all(&serde_json::to_vec(&r.map_err(|e| format!("{e:#}"))).unwrap_or_default());
 }
 
-fn worker(job: Job) -> Result<Lab> {
-    let mut engine = Engine::new(&Config::load()?)?;
-    engine.password = job.password;
-    let report = engine.scan_file(&job.path)?;
-    let data = if report.size <= borealis_engine::MAX_CONTENT_SCAN { std::fs::read(&job.path)? } else { vec![] };
+fn worker(path: PathBuf) -> Result<Lab> {
+    let engine = Engine::new(&Config::load()?)?;
+    let report = engine.scan_file(&path)?;
+    let data = if report.size <= borealis_engine::MAX_CONTENT_SCAN { std::fs::read(&path)? } else { vec![] };
     let safe = std::panic::AssertUnwindSafe(&data);
     let info = std::panic::catch_unwind(|| pe::parse(&safe).ok()).ok().flatten();
     let signature = if info.is_none() { "Not an executable".into() } else {
-        match pe::verify_signature(&job.path) {
+        match pe::verify_signature(&path) {
             pe::Signature::Valid => "Valid".into(), pe::Signature::Invalid => "Invalid".into(), pe::Signature::NotEmbedded => "None embedded (Windows' own files are often signed separately)".to_string(),
         }
     };
     let (disasm, pseudo) = std::panic::catch_unwind(|| pe::entry_code(&safe, 24576).map(|(b, ip, c)| disassemble(b, ip, c))).ok().flatten().unwrap_or_default();
     let resources = std::panic::catch_unwind(|| pe::resources(&safe)).unwrap_or_default();
-    let mut compressed = HashMap::new();
-    if !report.members.is_empty() { borealis_archives::walk(&data, engine.limits.clone(), engine.password.as_deref(), &mut |e| { compressed.insert(e.path.to_string(), e.compressed); }); }
     let mut strings = pe::strings(&data, 6, 20_000);
     strings.iter_mut().for_each(|s| s.truncate(400));
-    Ok(Lab { report, pe: info, signature, strings, resources, disasm, pseudo, compressed, head: vec![], password: None })
+    Ok(Lab { report, pe: info, signature, strings, resources, disasm, pseudo })
 }
 
 /// Disassembly from the entry point, plus a line-by-line pseudocode reading of it.
@@ -464,77 +443,6 @@ pub fn disassemble(bits: u32, ip: u64, code: &[u8]) -> (Vec<String>, Vec<String>
     if asm.is_empty() { return Default::default() }
     c.push("}".into());
     (asm, c)
-}
-
-// ---------------------------------------------------------------- archives
-
-/// Extracts one member that was scanned as clean. Only its file name is used, never its stored path.
-pub fn extract(archive: &Path, member: &str, password: Option<&str>, folder: &Path) -> Result<PathBuf> {
-    let data = std::fs::read(archive)?;
-    let engine = Engine::new(&Config::load()?)?;
-    let mut res = Err(anyhow!("that file could not be read from the archive"));
-    borealis_archives::walk(&data, engine.limits.clone(), password, &mut |e| {
-        if e.path != member || res.is_ok() { return }
-        let Some(d) = e.data else { return };
-        res = (|| {
-            let r = engine.scan_bytes(e.path, d);
-            if r.is_threat() { bail!("extraction refused: this file was flagged ({})", risk_label(r.score)) }
-            let name: String = member.rsplit(['/', '\\', '>', '!']).next().unwrap_or("").trim().chars().map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c }).collect();
-            let name = name.trim_end_matches(['.', ' ']);
-            if name.is_empty() { bail!("the file has no usable name") }
-            let to = folder.join(name);
-            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&to).with_context(|| format!("cannot create {} (it may already exist)", to.display()))?;
-            f.write_all(d)?;
-            // Tell Windows the file came from elsewhere, so SmartScreen and Office stay careful.
-            let mut zone = to.clone().into_os_string();
-            zone.push(":Zone.Identifier");
-            let _ = std::fs::write(zone, "[ZoneTransfer]\r\nZoneId=3\r\n");
-            Ok(to)
-        })();
-    });
-    res
-}
-
-// ---------------------------------------------------------------- network
-
-pub struct Conn { pub process: String, pub pid: u32, pub local: String, pub remote: String, pub state: &'static str }
-
-pub fn connections() -> Vec<Conn> {
-    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-    use windows::Win32::NetworkManagement::IpHelper::*;
-    let table = |family: u32| -> Vec<u8> {
-        let mut size = 0u32;
-        // SAFETY: the first call only asks for the size; the second writes at most `size` bytes into `buf`.
-        unsafe {
-            GetExtendedTcpTable(None, &mut size, false, family, TCP_TABLE_OWNER_PID_ALL, 0);
-            let mut buf = vec![0u8; size as usize + 4096];
-            size = buf.len() as u32;
-            if GetExtendedTcpTable(Some(buf.as_mut_ptr().cast()), &mut size, false, family, TCP_TABLE_OWNER_PID_ALL, 0) == 0 { buf } else { vec![] }
-        }
-    };
-    let names: HashMap<u32, String> = sysinfo::System::new_all().map(|s| s.processes().iter().map(|(p, x)| (p.as_u32(), x.name().to_string_lossy().into_owned())).collect()).unwrap_or_default();
-    let state = |s: u32| ["?", "Closed", "Listening", "Connecting", "Connecting", "Connected", "Closing", "Closing", "Closing", "Closing", "Closing", "Closed", "Closed"].get(s as usize).copied().unwrap_or("?");
-    let (mut out, port) = (vec![], |p: u32| u16::from_be(p as u16));
-    for (family, row) in [(2u32, size_of::<MIB_TCPROW_OWNER_PID>()), (23, size_of::<MIB_TCP6ROW_OWNER_PID>())] {
-        let b = table(family);
-        if b.len() < 4 { continue }
-        let n = u32::from_le_bytes(b[..4].try_into().unwrap()) as usize;
-        for r in b[4..].chunks_exact(row).take(n) {
-            // SAFETY: each chunk is exactly one row of plain integers; read_unaligned needs no alignment.
-            let (l, rm, st, pid) = unsafe {
-                if family == 2 {
-                    let r = r.as_ptr().cast::<MIB_TCPROW_OWNER_PID>().read_unaligned();
-                    (SocketAddr::from((Ipv4Addr::from(r.dwLocalAddr.to_ne_bytes()), port(r.dwLocalPort))), SocketAddr::from((Ipv4Addr::from(r.dwRemoteAddr.to_ne_bytes()), port(r.dwRemotePort))), r.dwState, r.dwOwningPid)
-                } else {
-                    let r = r.as_ptr().cast::<MIB_TCP6ROW_OWNER_PID>().read_unaligned();
-                    (SocketAddr::from((Ipv6Addr::from(r.ucLocalAddr), port(r.dwLocalPort))), SocketAddr::from((Ipv6Addr::from(r.ucRemoteAddr), port(r.dwRemotePort))), r.dwState, r.dwOwningPid)
-                }
-            };
-            out.push(Conn { process: names.get(&pid).cloned().unwrap_or_else(|| "Unknown".into()), pid, local: l.to_string(), remote: if st == 2 { "-".into() } else { rm.to_string() }, state: state(st) });
-        }
-    }
-    out.sort_by(|a, b| (a.state != "Connected", a.process.to_lowercase()).cmp(&(b.state != "Connected", b.process.to_lowercase())));
-    out
 }
 
 // ---------------------------------------------------------------- Windows start-up entry
