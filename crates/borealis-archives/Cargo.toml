@@ -6,6 +6,10 @@ license = "MIT"
 
 [dependencies]
 bzip2 = "0.6.1"
+cab = "0.6.0"
 flate2 = "1.1.11"
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
+rars = { version = "0.13.6", default-features = false, features = ["encryption", "cjk-names"] }
+sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["aes256", "bzip2", "ppmd", "deflate"] }
 tar = "0.4.47"
 zip = "9.10.1"

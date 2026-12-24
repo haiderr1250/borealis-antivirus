@@ -10,10 +10,15 @@ The window is drawn with Dear ImGui and DirectX 11: no browser, no console.
 - Smart Scan of the usual hiding places, plus dropped files and folders, with pause, resume, cancel and schedules
 - Checks new downloads while the app is open or in the tray
 - Encrypted quarantine with restore
-- File analysis: sections, imports, strings, disassembly and approximate pseudocode
-- Looks inside ZIP, TAR, GZIP and BZIP2 archives
+- Scanner: open an archive or a program to see every file inside, which ones are threats and why,
+  what a program is able to do, and its decompiled code. Files inside an archive open with a click
+- Reads ZIP, RAR, 7Z, CAB, TAR, GZIP, BZIP2 and XZ, archives inside archives, and password-protected
+  ZIP, RAR and 7Z when you enter the password
 - Warns about ransomware-like file changes
 - Dark and light theme
+
+"No threats found" is not proof that a file is safe. The decompiled code is approximate and is not the
+original source. .NET and Java programs are not decompiled.
 
 Files are never uploaded. The app only goes online to check GitHub for updates, when you ask it to.
 

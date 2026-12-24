@@ -1,4 +1,5 @@
 //! Connects the window to the engine. Everything slow runs on worker threads.
+use crate::decompile;
 use anyhow::{Context, Result, anyhow, bail};
 use borealis_core::*;
 use borealis_engine::Engine;
@@ -338,19 +339,29 @@ pub struct Lab {
     pub resources: Vec<pe::Resource>,
     pub disasm: Vec<String>,
     pub pseudo: Vec<String>,
+    pub functions: usize,
+    /// False when the program was too big to decompile completely.
+    pub complete: bool,
+    /// The lines of a script or text file.
+    pub text: Vec<String>,
+    /// What the Windows functions it uses allow: name, explanation, functions.
+    pub abilities: Vec<(String, String, String)>,
 }
+
+/// One file to look at. `inside` leads through archives: position and name at each level.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Job { pub path: PathBuf, pub inside: Vec<(usize, String)>, pub password: Option<String> }
 
 /// Runs in a separate, memory-limited process, so a hostile file cannot crash the app.
-pub fn analyze(path: &Path, tx: Tx) {
-    let path = path.to_path_buf();
-    std::thread::spawn(move || { let _ = tx.send(Msg::Lab(run_worker(path).map(Box::new).map_err(|e| format!("{e:#}")))); });
+pub fn analyze(job: Job, tx: Tx) {
+    std::thread::spawn(move || { let _ = tx.send(Msg::Lab(run_worker(job).map(Box::new).map_err(|e| format!("{e:#}")))); });
 }
 
-fn run_worker(path: PathBuf) -> Result<Lab> {
+fn run_worker(job: Job) -> Result<Lab> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::process::{Command, Stdio};
     use windows::Win32::{Foundation::HANDLE, System::JobObjects::*};
-    if !path.is_file() { bail!("{} is not a file", path.display()) }
+    if !job.path.is_file() { bail!("{} is not a file", job.path.display()) }
     let mut child = Command::new(std::env::current_exe()?).arg("--analyze-worker").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     // SAFETY: `job` is owned here and closed once; `info` is a valid struct of the stated size.
     // The worker waits for its input, so the limits apply before it reads the suspicious file.
@@ -367,8 +378,8 @@ fn run_worker(path: PathBuf) -> Result<Lab> {
             Ok(owned)
         })()
     };
-    let _job = match limited { Ok(j) => j, Err(e) => { let _ = child.kill(); return Err(e.context("could not isolate the analysis")) } };
-    child.stdin.take().unwrap().write_all(&serde_json::to_vec(&path)?)?;
+    let _limits = match limited { Ok(j) => j, Err(e) => { let _ = child.kill(); return Err(e.context("could not isolate the analysis")) } };
+    child.stdin.take().unwrap().write_all(&serde_json::to_vec(&job)?)?;
     let mut out = child.stdout.take().unwrap();
     let reader = std::thread::spawn(move || { let mut b = vec![]; out.read_to_end(&mut b).map(|_| b) });
     let start = Instant::now();
@@ -387,64 +398,47 @@ pub fn worker_main() {
     let _ = std::io::stdout().write_all(&serde_json::to_vec(&r.map_err(|e| format!("{e:#}"))).unwrap_or_default());
 }
 
-fn worker(path: PathBuf) -> Result<Lab> {
-    let engine = Engine::new(&Config::load()?)?;
-    let report = engine.scan_file(&path)?;
-    let data = if report.size <= borealis_engine::MAX_CONTENT_SCAN { std::fs::read(&path)? } else { vec![] };
+/// The bytes of one file inside an archive. They stay in memory and are never written to disk.
+fn extract(engine: &Engine, data: &[u8], index: usize, name: &str) -> Result<Vec<u8>> {
+    let archive = borealis_engine::container(data).context("this is not an archive any more")?;
+    let (mut n, mut found) = (0, None);
+    borealis_archives::walk(archive, engine.limits.clone(), engine.password.as_deref(), &mut |e| {
+        if n == index && e.path == name { found = e.data.map(<[u8]>::to_vec) }
+        n += 1;
+    });
+    found.with_context(|| format!("{name} could not be read from the archive. It may be encrypted or damaged, or the archive has changed"))
+}
+
+fn worker(job: Job) -> Result<Lab> {
+    let mut engine = Engine::new(&Config::load()?)?;
+    engine.password = job.password.clone();
+    let (report, data) = if job.inside.is_empty() {
+        let r = engine.scan_file(&job.path)?;
+        let d = if r.size <= borealis_engine::MAX_CONTENT_SCAN { std::fs::read(&job.path)? } else { vec![] };
+        (r, d)
+    } else {
+        if std::fs::metadata(&job.path)?.len() > borealis_engine::MAX_CONTENT_SCAN { bail!("the archive is too large") }
+        let mut d = std::fs::read(&job.path)?;
+        for (i, n) in &job.inside { d = extract(&engine, &d, *i, n)? }
+        (engine.scan_bytes(&job.inside.last().unwrap().1, &d), d)
+    };
     let safe = std::panic::AssertUnwindSafe(&data);
     let info = std::panic::catch_unwind(|| pe::parse(&safe).ok()).ok().flatten();
-    let signature = if info.is_none() { "Not an executable".into() } else {
-        match pe::verify_signature(&path) {
+    let signature = if info.is_none() { "Not a program".into() } else if !job.inside.is_empty() { "Not checked: Windows can only check files on the disk".into() } else {
+        match pe::verify_signature(&job.path) {
             pe::Signature::Valid => "Valid".into(), pe::Signature::Invalid => "Invalid".into(), pe::Signature::NotEmbedded => "None embedded (Windows' own files are often signed separately)".to_string(),
         }
     };
-    let (disasm, pseudo) = std::panic::catch_unwind(|| pe::entry_code(&safe, 24576).map(|(b, ip, c)| disassemble(b, ip, c))).ok().flatten().unwrap_or_default();
+    // .NET files hold no native code worth reading, only a small starter.
+    let code = info.as_ref().filter(|i| !i.is_dotnet).and_then(|_| std::panic::catch_unwind(|| pe::image(&safe).map(|i| decompile::decompile(&i))).ok().flatten()).unwrap_or_default();
     let resources = std::panic::catch_unwind(|| pe::resources(&safe)).unwrap_or_default();
-    let mut strings = pe::strings(&data, 6, 20_000);
-    strings.iter_mut().for_each(|s| s.truncate(400));
-    Ok(Lab { report, pe: info, signature, strings, resources, disasm, pseudo })
+    let archive = info.is_none() && borealis_engine::container(&data).is_some();
+    let text = if info.is_none() && !archive { decompile::text_lines(&data).unwrap_or_default() } else { vec![] };
+    let mut strings = if archive || !text.is_empty() { vec![] } else { pe::strings(&data, 6, 20_000) };
+    strings.iter_mut().for_each(|s| *s = s.chars().take(400).collect());
+    let abilities = info.as_ref().map(|i| decompile::abilities(&i.imports)).unwrap_or_default();
+    Ok(Lab { report, pe: info, signature, strings, resources, disasm: code.asm, pseudo: code.pseudo, functions: code.functions, complete: code.complete, text, abilities })
 }
-
-/// Disassembly from the entry point, plus a line-by-line pseudocode reading of it.
-pub fn disassemble(bits: u32, ip: u64, code: &[u8]) -> (Vec<String>, Vec<String>) {
-    use iced_x86::{Decoder, DecoderOptions, FlowControl, Formatter, IntelFormatter, Mnemonic as M};
-    let mut f = IntelFormatter::new();
-    f.options_mut().set_space_after_operand_separator(true);
-    f.options_mut().set_hex_prefix("0x");
-    f.options_mut().set_hex_suffix("");
-    let (mut asm, mut c) = (vec![], vec![format!("void entry_{ip:x}() {{")]);
-    for i in Decoder::with_ip(bits, code, ip, DecoderOptions::NONE).iter().take(4000) {
-        if i.is_invalid() { break }
-        let mut t = String::new();
-        f.format(&i, &mut t);
-        asm.push(format!("{:012X}  {t}", i.ip()));
-        let mut op = |n: u32| { let mut o = String::new(); if n < i.op_count() { let _ = f.format_operand(&i, &mut o, n); } o };
-        let (a, b) = (op(0), op(1));
-        let line = match i.mnemonic() {
-            M::Nop | M::Int3 | M::Endbr64 => continue,
-            M::Mov | M::Movzx | M::Movsx | M::Movsxd | M::Movaps | M::Movups | M::Movdqa | M::Movdqu => format!("{a} = {b};"),
-            M::Lea => format!("{a} = &{b};"),
-            M::Xor if a == b => format!("{a} = 0;"),
-            M::Add => format!("{a} += {b};"), M::Sub => format!("{a} -= {b};"), M::Xor => format!("{a} ^= {b};"),
-            M::And => format!("{a} &= {b};"), M::Or => format!("{a} |= {b};"), M::Shl => format!("{a} <<= {b};"), M::Shr | M::Sar => format!("{a} >>= {b};"),
-            M::Inc => format!("{a}++;"), M::Dec => format!("{a}--;"), M::Push => format!("push({a});"), M::Pop => format!("{a} = pop();"),
-            M::Cmp => format!("compare({a}, {b});"), M::Test => format!("test({a}, {b});"),
-            _ => match i.flow_control() {
-                FlowControl::Call | FlowControl::IndirectCall => format!("call({a});"),
-                FlowControl::ConditionalBranch => format!("if ({:?}) goto loc_{:x};", i.condition_code(), i.near_branch_target()),
-                FlowControl::UnconditionalBranch => format!("goto loc_{:x};", i.near_branch_target()),
-                FlowControl::IndirectBranch => format!("goto {a};"),
-                FlowControl::Return => "return;".into(),
-                _ => format!("asm(\"{t}\");"),
-            },
-        };
-        c.push(format!("    {line}  // {:x}", i.ip()));
-    }
-    if asm.is_empty() { return Default::default() }
-    c.push("}".into());
-    (asm, c)
-}
-
 // ---------------------------------------------------------------- Windows start-up entry
 
 const RUN_KEY: windows::core::PCWSTR = windows::core::w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -473,13 +467,6 @@ pub fn set_start_with_windows(on: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn disassembles_and_lifts() {
-        let (a, c) = disassemble(64, 0x1000, &[0x48, 0x89, 0xc8, 0x31, 0xc0, 0xc3]);
-        assert_eq!(a.len(), 3);
-        assert!(c.iter().any(|l| l.contains("rax = rcx;")) && c.iter().any(|l| l.contains("eax = 0;")) && c.iter().any(|l| l.contains("return;")), "{c:?}");
-    }
 
     #[test]
     fn tells_encrypted_from_text() {

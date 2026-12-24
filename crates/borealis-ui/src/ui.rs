@@ -44,7 +44,7 @@ pub struct Fonts { pub body: FontId, pub bold: FontId, pub title: FontId, pub hu
 pub enum Page { Overview, Smart, Realtime, Exe, Ransomware, Quarantine, History, Intel, Updates, Settings }
 pub const PAGES: [(Page, &str, &str); 10] = [
     (Page::Overview, ic::HOME, "Overview"), (Page::Smart, ic::SCAN, "Smart Scan"),
-    (Page::Realtime, ic::SHIELD, "Real-Time Protection"), (Page::Exe, ic::CHIP, "Executable Analyzer"),
+    (Page::Realtime, ic::SHIELD, "Real-Time Protection"), (Page::Exe, ic::CHIP, "Scanner"),
     (Page::Ransomware, ic::LOCK, "Ransomware Protection"), (Page::Quarantine, ic::BOX, "Quarantine"), (Page::History, ic::HISTORY, "Detection History"),
     (Page::Intel, ic::GLOBE, "Threat Intelligence"), (Page::Updates, ic::UPDATE, "Updates"), (Page::Settings, ic::GEAR, "Settings"),
 ];
@@ -84,6 +84,12 @@ pub struct App {
     pub lab: Option<Box<Lab>>,
     pub lab_busy: bool,
     pub lab_error: Option<String>,
+    /// The file being shown, the one being read, and the archives it was opened from.
+    pub lab_job: Option<Job>,
+    pub lab_next: Option<Job>,
+    pub lab_outer: Vec<(Box<Lab>, Job)>,
+    pub lab_filter: usize,
+    pub lab_password: String,
     pub exe_tab: usize,
     pub search: String,
     pub input_ext: String,
@@ -390,11 +396,35 @@ impl App {
         self.scan = Some(start_scan(name, t, &self.prefs, self.tx.clone()));
         self.go(Page::Smart)
     }
-    pub fn open_file(&mut self, p: &std::path::Path) {
+    pub fn open_file(&mut self, p: &std::path::Path) { self.open_job(Job { path: p.into(), inside: vec![], password: None }) }
+    pub fn open_job(&mut self, job: Job) {
         if self.lab_busy { return }
         self.lab_busy = true;
         self.lab_error = None;
-        analyze(p, self.tx.clone());
+        self.lab_next = Some(job.clone());
+        analyze(job, self.tx.clone());
+    }
+    /// Opens a file from the list of files inside the current one.
+    pub fn open_inside(&mut self, index: usize) {
+        let (Some(l), Some(mut job)) = (&self.lab, self.lab_job.clone()) else { return };
+        let Some(m) = l.report.members.get(index) else { return };
+        if m.sha256.is_empty() { let n = m.path.clone(); return self.toast(Level::Warn, "This file could not be read", n) }
+        job.inside.push((index, m.path.clone()));
+        self.open_job(job);
+    }
+    pub fn back(&mut self) {
+        if self.lab_busy { return }
+        if let Some((l, j)) = self.lab_outer.pop() { (self.lab, self.lab_job, self.exe_tab) = (Some(l), Some(j), 0); self.search.clear() }
+    }
+    fn lab_opened(&mut self, l: Box<Lab>) {
+        let next = self.lab_next.take();
+        let deeper = next.as_ref().zip(self.lab_job.as_ref()).is_some_and(|(n, j)| n.path == j.path && n.inside.len() > j.inside.len());
+        // The same file again, now with a password: the way back stays.
+        let again = next.as_ref().zip(self.lab_job.as_ref()).is_some_and(|(n, j)| n.path == j.path && n.inside.len() == j.inside.len() && n.password != j.password);
+        match (self.lab.take(), self.lab_job.take()) { (Some(l), Some(j)) if deeper => self.lab_outer.push((l, j)), _ if again => {} _ => { self.lab_outer.clear(); self.lab_filter = 0 } }
+        (self.lab, self.lab_job, self.exe_tab) = (Some(l), next, 0);
+        self.search.clear();
+        self.lab_password.clear();
     }
     pub fn dropped(&mut self, paths: Vec<PathBuf>) {
         if self.page == Page::Exe && paths[0].is_file() { self.open_file(&paths[0]) } else { self.begin_scan("File scan", Targets::Paths(paths)) }
@@ -430,7 +460,7 @@ impl App {
                 Msg::Protection(v) => self.guard_live = v && self.guard.is_some(),
                 Msg::Ransomware(v) => self.ransom_live = v && self.ransom.is_some(),
                 Msg::Info { rules, hashes } => self.info = Some((rules, hashes)),
-                Msg::Lab(r) => { self.lab_busy = false; match r { Ok(l) => self.lab = Some(l), Err(e) => { self.lab_error = Some(e.clone()); self.toast(Level::Warn, "The file could not be analysed", e) } } }
+                Msg::Lab(r) => { self.lab_busy = false; match r { Ok(l) => self.lab_opened(l), Err(e) => { self.lab_error = Some(e.clone()); self.toast(Level::Warn, "The file could not be scanned", e) } } }
                 Msg::Update(r) => { self.update_busy = false; self.update_state = match r { Ok(Some(u)) => { let t = format!("Version {} is available ({})", u.version, bytes(u.size)); self.toast(Level::Info, "Update available", t.clone()); self.update = Some(u); t } Ok(None) => "You have the latest version.".into(), Err(e) => format!("Could not check: {e}") } }
                 Msg::UpdateReady(r) => { self.update_busy = false; match r { Ok(v) => { self.verified = Some(v); self.update_state = "Downloaded, and the signature is valid.".into(); self.question(Ask::InstallUpdate) } Err(e) => self.update_state = format!("Not installed: {e}") } }
                 Msg::ScanDone => self.scan_done(),
@@ -486,7 +516,7 @@ impl App {
             let p = match &k {
                 Pick::Exclusion | Pick::Protected | Pick::Watch => d.pick_folder().into_iter().collect(),
                 Pick::Report => d.add_filter("Web page", &["html"]).add_filter("JSON", &["json"]).set_file_name("borealis-report.html").save_file().into_iter().collect(),
-                Pick::Exe => d.add_filter("Programs", &["exe", "dll", "sys", "scr", "ocx", "cpl"]).add_filter("All files", &["*"]).pick_file().into_iter().collect(),
+                Pick::Exe => d.add_filter("Programs, archives and scripts", &["exe", "dll", "sys", "scr", "ocx", "cpl", "com", "msi", "zip", "rar", "7z", "tar", "gz", "tgz", "xz", "bz2", "cab", "jar", "apk", "docx", "docm", "xlsx", "xlsm", "pptx", "bat", "cmd", "ps1", "js", "vbs", "hta", "wsf", "py"]).add_filter("All files", &["*"]).pick_file().into_iter().collect(),
             };
             let _ = tx.send(Msg::Picked(k, p));
         });

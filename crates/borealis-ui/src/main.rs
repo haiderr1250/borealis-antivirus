@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod backend;
+mod decompile;
 mod fonts;
 mod gfx;
 mod pages;

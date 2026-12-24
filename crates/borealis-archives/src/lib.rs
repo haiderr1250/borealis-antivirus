@@ -1,5 +1,6 @@
 //! In-memory archive walker. Nothing is ever written to disk or executed, and
 //! declared sizes are never trusted: limits apply to bytes actually produced.
+mod more;
 use std::io::{Cursor, Read};
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,12 @@ pub fn detect(d: &[u8]) -> Option<Kind> {
     else if d.starts_with(b"MSCF\0\0\0\0") { Some(Kind::Cab) }
     else if d.get(257..262) == Some(b"ustar") { Some(Kind::Tar) }
     else { None }
+}
+
+/// The archive appended to a self-extracting program. `tail` is what follows its last section.
+pub fn embedded(tail: &[u8]) -> Option<&[u8]> {
+    // The installer settings in front of a 7-Zip archive are small.
+    (0..tail.len().min(64 << 10)).map(|i| &tail[i..]).find(|d| matches!(detect(d), Some(Kind::Zip | Kind::Rar | Kind::SevenZip | Kind::Cab)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,7 +173,14 @@ impl Walker<'_> {
                 self.emit(&join("(bzip2 content)"), data.len() as u64, 0, got, vec![], depth);
                 vec![]
             }
-            Some(k) => vec![Issue::Unsupported(k.name())],
+            Some(Kind::Xz) => {
+                let got = self.read(&mut lzma_rust2::XzReader::new_mem_limit(data, true, 512 << 10), data.len() as u64);
+                self.emit(&join("(xz content)"), data.len() as u64, 0, got, vec![], depth);
+                vec![]
+            }
+            Some(Kind::Rar) => self.rar(data, &join, depth),
+            Some(Kind::SevenZip) => self.seven(data, &join, depth),
+            Some(Kind::Cab) => self.cab(data, &join, depth),
             None => vec![],
         }
     }

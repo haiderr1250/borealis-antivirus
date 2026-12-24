@@ -70,19 +70,55 @@ pub fn parse(data: &[u8]) -> Result<PeInfo> {
     })
 }
 
-/// Machine code around the entry point: (bits, address of the first byte, code).
-pub fn entry_code(data: &[u8], max: usize) -> Option<(u32, u64, &[u8])> {
+/// Data after the last section, where self-extracting programs keep their archive.
+pub fn overlay(data: &[u8]) -> Option<&[u8]> {
+    let pe = PE::parse(data).ok()?;
+    let end = pe.sections.iter().map(|s| (s.pointer_to_raw_data as usize).saturating_add(s.size_of_raw_data as usize)).max()?;
+    data.get(end..).filter(|d| !d.is_empty())
+}
+
+/// One section as it would appear in memory.
+pub struct Mapped<'a> { pub address: u64, pub data: &'a [u8], pub executable: bool }
+
+/// What a disassembler needs. All addresses are absolute.
+pub struct Image<'a> {
+    pub bits: u32,
+    pub base: u64,
+    pub entry: u64,
+    pub sections: Vec<Mapped<'a>>,
+    /// Import table slot -> function name.
+    pub imports: std::collections::HashMap<u64, String>,
+    pub exports: Vec<(u64, String)>,
+    /// Function starts from the x64 exception table.
+    pub functions: Vec<u64>,
+}
+
+impl<'a> Image<'a> {
+    pub fn at(&self, address: u64) -> Option<(&'a [u8], bool)> {
+        self.sections.iter().find_map(|s| {
+            let off = address.checked_sub(s.address)?;
+            Some((s.data.get(usize::try_from(off).ok()?..).filter(|d| !d.is_empty())?, s.executable))
+        })
+    }
+}
+
+/// None when the file has no x86 or x64 code.
+pub fn image(data: &[u8]) -> Option<Image<'_>> {
     let pe = PE::parse(data).ok()?;
     let bits = match pe.header.coff_header.machine { 0x8664 => 64, 0x14c => 32, _ => return None };
-    let rva = pe.entry as u64;
-    let s = pe.sections.iter().find(|s| {
-        let start = u64::from(s.virtual_address);
-        rva >= start && rva < start + u64::from(s.size_of_raw_data)
-    })?;
-    let from = (s.pointer_to_raw_data as usize).checked_add((rva - u64::from(s.virtual_address)) as usize)?;
-    let end = (s.pointer_to_raw_data as usize).checked_add(s.size_of_raw_data as usize)?.min(data.len());
-    let code = data.get(from..end)?;
-    Some((bits, pe.image_base as u64 + rva, &code[..code.len().min(max)]))
+    let base = pe.image_base as u64;
+    let sections: Vec<Mapped> = pe.sections.iter().map(|s| {
+        let from = (s.pointer_to_raw_data as usize).min(data.len());
+        let to = from.saturating_add(s.size_of_raw_data.min(s.virtual_size.max(1)) as usize).min(data.len());
+        Mapped { address: base.wrapping_add(s.virtual_address.into()), data: &data[from..to], executable: s.characteristics & 0x2000_0000 != 0 }
+    }).collect();
+    let functions = pe.exception_data.as_ref().filter(|_| bits == 64).map(|e| e.functions().flatten().take(200_000).map(|f| base.wrapping_add(f.begin_address.into())).collect()).unwrap_or_default();
+    Some(Image {
+        bits, base, sections, functions,
+        entry: if pe.entry == 0 { 0 } else { base.wrapping_add(pe.entry as u64) },
+        imports: pe.imports.iter().map(|i| (base.wrapping_add(i.offset as u64), if i.name.starts_with("ORDINAL") { format!("{}_{}", i.dll.split('.').next().unwrap_or("dll"), i.name.replace(' ', "_")) } else { i.name.to_string() })).collect(),
+        exports: pe.exports.iter().filter(|e| e.reexport.is_none()).filter_map(|e| Some((base.wrapping_add(e.rva as u64), e.name?.to_string()))).collect(),
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

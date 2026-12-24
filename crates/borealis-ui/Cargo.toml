@@ -6,6 +6,7 @@ license = "MIT"
 
 [dependencies]
 anyhow = "1.0.105"
+borealis-archives = { version = "0.1.0", path = "../borealis-archives" }
 borealis-core = { version = "0.1.0", path = "../borealis-core" }
 borealis-engine = { version = "0.1.0", path = "../borealis-engine" }
 borealis-monitor = { version = "0.1.0", path = "../borealis-monitor" }

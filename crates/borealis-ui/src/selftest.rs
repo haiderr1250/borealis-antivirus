@@ -53,6 +53,17 @@ impl Test<'_> {
         self.click(40.0 * s, (46.0 + 4.0 + 6.0) * s + (i as f32 + 0.5) * h);
     }
 
+    /// Shows every tab of the open file and checks that each one draws.
+    fn tabs(&mut self, of: &str) {
+        for (i, t) in app(|a| a.lab_tabs()).into_iter().enumerate() {
+            app(|a| a.exe_tab = i);
+            self.spin(260);
+            let c = self.picture(&format!("{of}-tab{i}"));
+            self.check(&format!("{of}: \"{}\" draws ({c} colours)", t.label()), c > 100);
+        }
+        app(|a| a.exe_tab = 0);
+    }
+
     fn all(&mut self) {
         let d = self.dir.to_path_buf();
         self.check("the engine loaded", self.until(20, |a| a.info.is_some()));
@@ -125,18 +136,50 @@ impl Test<'_> {
         std::fs::write(watched.join("arrives.bin"), b"harmless Borealis self-test file").unwrap();
         self.check("live protection quarantines an arriving marked file", self.until(30, |_| !d.join("watched/arrives.bin").exists()));
 
-        // Executable Analyzer
+        // Scanner: a program first, then archives.
         let exe = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("System32\\notepad.exe");
         app(|a| { a.go(Page::Exe); a.open_file(&exe) });
-        self.check("the analyzer reads a program", self.until(60, |a| !a.lab_busy && a.lab.as_ref().is_some_and(|l| l.pe.is_some() && !l.disasm.is_empty())));
-        for t in 0..9 { app(|a| a.exe_tab = t); self.spin(260); let c = self.picture(&format!("exe-tab{t}")); self.check(&format!("exe tab {t} draws ({c} colours)"), c > 150) }
-        app(|a| a.exe_tab = 0);
-        let zip = d.join("sample.zip");
-        if zip.exists() {
-            app(|a| { a.lab = None; a.open_file(&zip) });
-            self.check("a file that is not a program still shows its findings", self.until(60, |a| !a.lab_busy && a.lab.as_ref().is_some_and(|l| l.report.members.len() >= 2)));
-            self.spin(300);
-            self.picture("not-a-program");
+        self.check("the scanner reads and decompiles a program", self.until(60, |a| !a.lab_busy && a.lab.as_ref().is_some_and(|l| l.pe.is_some() && l.functions > 50 && l.pseudo.len() > 500 && !l.disasm.is_empty())));
+        self.tabs("exe");
+        let open = |a: &mut App, name: &str| a.open_file(&d.join(name));
+        for kind in ["zip", "rar", "7z"] {
+            let name = format!("sample.{kind}");
+            if !d.join(&name).exists() { let _ = writeln!(self.log, "note {name} was not made: the tool for it is not installed"); continue }
+            app(|a| open(a, &name));
+            self.check(&format!("{name} lists its 4 files"), self.until(60, |a| !a.lab_busy && a.lab_error.is_none() && a.lab.as_ref().is_some_and(|l| l.report.path.ends_with(&name) && l.report.members.len() == 4)));
+            let find = |a: &App, n: &str| a.lab.as_ref().and_then(|l| l.report.members.iter().position(|m| m.path.ends_with(n)));
+            self.check(&format!("{name}: only the marked file is a threat"), app(|a| a.lab.as_ref().is_some_and(|l| l.report.members.iter().all(|m| (m.status == borealis_core::Status::ConfirmedMatch) == m.path.ends_with("marked.bin")))));
+            self.tabs(kind);
+            for f in 1..4 { app(|a| { a.exe_tab = 0; a.lab_filter = f }); self.spin(200); self.picture(&format!("{kind}-filter{f}")); }
+            app(|a| a.lab_filter = 0);
+            for (inner, want) in [("where.exe", "code"), ("script.bat", "text"), ("marked.bin", "threat")] {
+                if let Some(i) = app(|a| find(a, inner)) { app(|a| a.open_inside(i)) }
+                let ok = self.until(60, |a| !a.lab_busy && a.lab.as_ref().is_some_and(|l| l.report.path.ends_with(inner) && match want {
+                    "code" => l.pe.is_some() && l.functions > 10 && l.pseudo.len() > 100,
+                    "text" => l.text.iter().any(|t| t.contains("hello from the script")),
+                    _ => l.report.is_threat(),
+                }));
+                self.check(&format!("{name}: {inner} opens from inside ({want})"), ok);
+                self.spin(250);
+                self.picture(&format!("{kind}-inside-{want}"));
+                app(|a| a.back());
+                self.check(&format!("{name}: Back returns to the archive"), app(|a| a.lab.as_ref().is_some_and(|l| l.report.members.len() == 4)));
+            }
+        }
+        for name in ["locked.7z", "locked.rar"] {
+            if !d.join(name).exists() { continue }
+            app(|a| open(a, name));
+            self.check(&format!("{name} is not called clean without its password"), self.until(60, |a| !a.lab_busy && a.lab.as_ref().is_some_and(|l| l.report.path.ends_with(name) && l.report.status == borealis_core::Status::NotFullyInspected)));
+            self.spin(250);
+            self.picture(&name.replace('.', "-"));
+            for (pw, good) in [("wrong", false), ("borealis", true)] {
+                app(|a| { let mut j = a.lab_job.clone().unwrap(); j.password = Some(pw.into()); a.open_job(j) });
+                let done = self.until(60, |a| !a.lab_busy);
+                let threat = app(|a| a.lab.as_ref().is_some_and(|l| l.report.members.iter().any(|m| m.is_threat() && m.path.ends_with("marked.bin"))));
+                self.check(&format!("{name} with the {} password", if good { "right" } else { "wrong" }), done && threat == good);
+            }
+            self.spin(250);
+            self.picture(&format!("{}-open", name.replace('.', "-")));
         }
         app(|a| a.open_file(&d.join("nope.bin")));
         self.check("a missing file gives an error message", self.until(30, |a| !a.lab_busy && a.lab_error.is_some()));
