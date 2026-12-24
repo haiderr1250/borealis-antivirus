@@ -5,24 +5,25 @@ use borealis_core::*;
 use borealis_pe::{self as pe, PeInfo, Signature};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::time::Duration;
 
-/// The rules are stored scrambled, so that scanners, this one included, do not find their search words in the program itself.
-static BUILTIN_RULES: [u8; RULES.len()] = {
-    let (mut out, mut i) = ([0; RULES.len()], 0);
-    while i < out.len() { out[i] = RULES[i] ^ 0xA5; i += 1 }
-    out
-};
-const RULES: &[u8] = include_bytes!("../../../rules/builtin.yar");
-fn builtin_rules() -> String { String::from_utf8(BUILTIN_RULES.iter().map(|b| std::hint::black_box(*b) ^ 0xA5).collect()).expect("the built-in rules are text") }
+/// The built-in rules, compiled and compressed by build.rs.
+static BUILTIN_RULES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/rules.bin"));
+fn builtin_rules() -> Result<yara_x::Rules> {
+    let mut b = vec![];
+    flate2::read::DeflateDecoder::new(BUILTIN_RULES).read_to_end(&mut b)?;
+    Ok(yara_x::Rules::deserialize(&b)?)
+}
 const BUILTIN_HASHES: &str = include_str!("../../../signatures/hashes.txt");
 /// Larger files are hashed completely, but not content-scanned.
 pub const MAX_CONTENT_SCAN: u64 = 256 << 20;
 
 pub struct Engine {
-    rules: yara_x::Rules,
+    /// The built-in rules, then the user's own.
+    rules: Vec<yara_x::Rules>,
     hashes: HashMap<String, String>,
     trusted: HashSet<String>,
     pub limits: Limits,
@@ -48,8 +49,8 @@ pub fn container(data: &[u8]) -> Option<&[u8]> {
 impl Engine {
     /// Loads built-in rules plus `rules\*.yar` and `hashes.txt` from the data folder.
     pub fn new(cfg: &Config) -> Result<Self> {
-        let mut c = yara_x::Compiler::new();
-        c.add_source(builtin_rules().as_str()).context("built-in rules")?;
+        let mut rules = vec![builtin_rules().context("built-in rules")?];
+        let (mut c, mut own) = (yara_x::Compiler::new(), false);
         let mut hashes = HashMap::new();
         parse_hashes(BUILTIN_HASHES, &mut hashes);
         let dir = data_dir()?;
@@ -57,13 +58,15 @@ impl Engine {
             for p in rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "yar")) {
                 let text = fs::read_to_string(&p)?;
                 c.add_source(text.as_str()).with_context(|| format!("rule file {}", p.display()))?;
+                own = true;
             }
         }
         if let Ok(t) = fs::read_to_string(dir.join("hashes.txt")) {
             parse_hashes(&t, &mut hashes);
         }
+        if own { rules.push(c.build()) }
         Ok(Self {
-            rules: c.build(),
+            rules,
             hashes,
             trusted: cfg.trusted_hashes.iter().map(|h| h.to_lowercase()).collect(),
             limits: Limits::default(),
@@ -72,7 +75,7 @@ impl Engine {
     }
 
     pub fn hash_count(&self) -> usize { self.hashes.len() }
-    pub fn rule_count(&self) -> usize { self.rules.iter().count() }
+    pub fn rule_count(&self) -> usize { self.rules.iter().map(|r| r.iter().count()).sum() }
 
     pub fn scan_file(&self, path: &Path) -> Result<FileReport> {
         let size = fs::metadata(path)?.len();
@@ -191,8 +194,10 @@ impl Engine {
         (self.report(name.into(), data.len() as u64, sha256, blake3, file_type, ev, vec![]), info)
     }
 
-    fn yara(&self, data: &[u8], ev: &mut Vec<Evidence>) {
-        let mut s = yara_x::Scanner::new(&self.rules);
+    fn yara(&self, data: &[u8], ev: &mut Vec<Evidence>) { for r in &self.rules { Self::yara_set(r, data, ev) } }
+
+    fn yara_set(rules: &yara_x::Rules, data: &[u8], ev: &mut Vec<Evidence>) {
+        let mut s = yara_x::Scanner::new(rules);
         s.set_timeout(Duration::from_secs(20));
         let res = match s.scan(data) {
             Ok(r) => r,
@@ -200,14 +205,19 @@ impl Engine {
         };
         for rule in res.matching_rules() {
             let (mut desc, mut weight, mut confirmed) = (String::from("Matched a detection rule"), 40u8, false);
+            let (mut family, mut kind) = (None, String::new());
             for (k, v) in rule.metadata() {
                 match (k, v) {
                     ("description", yara_x::MetaValue::String(s)) => desc = s.to_string(),
                     ("weight", yara_x::MetaValue::Integer(i)) => weight = i.clamp(0, 100) as u8,
                     ("confirmed", yara_x::MetaValue::Bool(b)) => confirmed = b,
+                    // How ReversingLabs names the malware family and its type.
+                    ("tc_detection_name", yara_x::MetaValue::String(s)) => family = Some(s.to_string()),
+                    ("tc_detection_type", yara_x::MetaValue::String(s)) => kind = s.to_string(),
                     _ => {}
                 }
             }
+            if let Some(f) = family { (desc, confirmed) = (format!("The code matches {f} ({kind}). Rule by ReversingLabs"), true) }
             ev.push(if confirmed { Evidence::confirmed(rule.identifier(), desc) } else { Evidence::heuristic(rule.identifier(), desc, weight) });
         }
     }

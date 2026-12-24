@@ -12,6 +12,10 @@
   passwords for RAR and 7Z, script text, HTML report
 - PE parsing: sections, entropy, imports, exports, strings, embedded Authenticode check, disassembly
 - Decompiler for native 32 and 64-bit programs: functions, if/while, calls by name. Checked on Windows' own programs
+- Decompiler for .NET (as C#) and Java (.class and .jar). Checked on test programs, Microsoft's own .NET libraries and a few jars
+- Code browser with search and "Save all code", also for Java programs packed in an `.exe`
+- Download alerts with choices (always allow, delete, keep blocked) and a list of allowed files. Checked with harmless test files, not live malware
+- 309 malware family rules from ReversingLabs (MIT). No false hit in 1437 Windows files. Not tested on live malware
 - Encrypted quarantine with tamper detection; restore never overwrites
 - Download blocking: score, extension, website, folder and action are configurable
 - App updates from GitHub Releases, verified with an Ed25519 signature
@@ -32,7 +36,7 @@
 ## Not implemented
 - Windows service or driver. Protection works only while the app is open or in the tray
 - ISO and MSI contents, archives split into several parts
-- Decompiling .NET and Java programs; ELF and Mach-O files
+- ELF and Mach-O files
 - Registry and process memory monitoring, USB scanning
 - Threat intelligence feeds and threat database updates
 - Isolation for normal scans: only the Scanner page's work runs in its own process, without a sandbox
@@ -41,7 +45,8 @@
 
 ## Known limits
 - User-mode only: a download is checked just after it is written, not before.
-- The hash list contains only the EICAR test file and there are 7 built-in rules, so real
+- The hash list contains only the EICAR test file. The rules know 309 malware families, many
+  of them ransomware. Certificate rules from ReversingLabs are not used. Most malware is not covered, so
   malware coverage is very small. Keep Microsoft Defender on.
 - Windows files signed through catalogs show as "no embedded signature".
 - Kernel protection needs a driver signed through Microsoft. Installer signing needs a paid certificate.

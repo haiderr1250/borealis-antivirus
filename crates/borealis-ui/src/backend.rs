@@ -1,5 +1,5 @@
 //! Connects the window to the engine. Everything slow runs on worker threads.
-use crate::decompile;
+use crate::{decompile, dotnet, java, stack};
 use anyhow::{Context, Result, anyhow, bail};
 use borealis_core::*;
 use borealis_engine::Engine;
@@ -23,6 +23,8 @@ pub struct Prefs {
     pub cpu_percent: i32,
     pub gaming: bool,
     pub notifications: bool,
+    /// The question about starting with Windows was answered.
+    pub asked_background: bool,
     pub close_to_tray: bool,
     pub light: bool,
     pub glass: f32,
@@ -42,7 +44,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            update_check: false, schedule: 0, cpu_percent: 50, gaming: false, notifications: true, close_to_tray: true, light: false, glass: 0.7, animation: 0.7,
+            update_check: false, schedule: 0, cpu_percent: 50, gaming: false, notifications: true, asked_background: false, close_to_tray: true, light: false, glass: 0.7, animation: 0.7,
             reduced_motion: false, low_gpu: false, high_refresh: false, collapsed: false, exclusions: vec![], ransomware: false, protected: vec![],
             last_scan: None, total_files: 0, total_threats: 0, last_update_check: 0,
         }
@@ -70,11 +72,23 @@ impl Prefs {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Level { Good, Info, Warn, Bad }
 
+/// A flagged download, waiting for the user's decision.
+#[derive(Clone)]
+pub struct Alert {
+    pub report: FileReport,
+    pub reason: String,
+    /// The website, if the browser wrote it into the file.
+    pub source: Option<String>,
+    /// The quarantine id. None when the file was only reported.
+    pub item: Option<String>,
+}
+
 pub enum Msg {
     Toast(Level, String, String),
     ScanDone,
     Lab(Result<Box<Lab>, String>),
     Changed,
+    Alert(Box<Alert>),
     Protection(bool),
     Ransomware(bool),
     Update(Result<Option<borealis_updater::Update>, String>),
@@ -83,7 +97,7 @@ pub enum Msg {
     Info { rules: usize, hashes: usize },
 }
 #[derive(Clone, PartialEq)]
-pub enum Pick { Exe, Exclusion, Protected, Watch, Report }
+pub enum Pick { Exe, Exclusion, Protected, Watch, Report, Code }
 
 pub type Tx = Sender<Msg>;
 
@@ -240,7 +254,12 @@ pub fn start_protection(tx: Tx) -> Guard {
             std::thread::sleep(Duration::from_millis(1500));
             if !st.load(Relaxed) && !s2.load(Relaxed) { let _ = t2.send(Msg::Protection(true)); }
         });
-        let r = borealis_monitor::run(&|| s.load(Relaxed), &mut |p, res| {
+        let r = borealis_monitor::run(&|| s.load(Relaxed), &mut |p, source, res| {
+            match &res {
+                Ok((r, Outcome::Blocked { reason, id })) => { let _ = tx.send(Msg::Alert(Box::new(Alert { report: r.clone(), reason: reason.clone(), source, item: Some(id.clone()) }))); }
+                Ok((r, Outcome::Warned(reason))) => { let _ = tx.send(Msg::Alert(Box::new(Alert { report: r.clone(), reason: reason.clone(), source, item: None }))); }
+                _ => {}
+            }
             let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let m = match res {
                 Ok((_, Outcome::Allowed)) => return,
@@ -337,8 +356,12 @@ pub struct Lab {
     pub signature: String,
     pub strings: Vec<String>,
     pub resources: Vec<pe::Resource>,
+    /// native, .NET or Java.
+    pub language: String,
     pub disasm: Vec<String>,
     pub pseudo: Vec<String>,
+    /// The parts of `pseudo`: one per class, or one per function in native programs.
+    pub files: Vec<CodeFile>,
     pub functions: usize,
     /// False when the program was too big to decompile completely.
     pub complete: bool,
@@ -346,6 +369,73 @@ pub struct Lab {
     pub text: Vec<String>,
     /// What the Windows functions it uses allow: name, explanation, functions.
     pub abilities: Vec<(String, String, String)>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CodeFile { pub name: String, pub from: usize, pub to: usize }
+
+/// Splits decompiled code into the files a programmer would have.
+pub fn code_files(language: &str, lines: &[String]) -> Vec<CodeFile> {
+    let mut v: Vec<CodeFile> = vec![];
+    if language == ".NET" {
+        let (mut from, mut space, mut usings) = (0, String::new(), None);
+        for (i, l) in lines.iter().enumerate() {
+            let head = l.strip_prefix("namespace ").map(|n| n.trim_end_matches(';').replace('.', "/") + "/").or_else(|| (l == "// No namespace").then(String::new));
+            if let Some(n) = head {
+                if v.is_empty() && i > 0 && usings.is_none() { usings = Some(CodeFile { name: "Used namespaces.cs".into(), from: 0, to: i }); from = i }
+                space = n;
+            } else if l == "}" {
+                let mut words = lines[from..i].iter().find(|l| !l.starts_with([' ', '/', '[']) && l.ends_with('{')).map(|l| l.split_whitespace()).into_iter().flatten();
+                let name = words.find(|w| matches!(*w, "class" | "struct" | "interface" | "enum")).and_then(|_| words.next()).unwrap_or("Code");
+                let name = name.split(['<', ':', '{']).next().unwrap_or("Code");
+                v.push(CodeFile { name: format!("{space}{name}.cs"), from, to: i + 1 });
+                from = i + 1;
+                while lines.get(from).is_some_and(String::is_empty) { from += 1 }
+            }
+        }
+        if from < lines.len() { v.push(CodeFile { name: "Other code.cs".into(), from, to: lines.len() }) }
+        v.extend(usings);
+        return v;
+    }
+    for (i, l) in lines.iter().enumerate() {
+        let name = if language == "Java" { l.strip_prefix("// ===== ").and_then(|n| n.strip_suffix(" =====")).map(|n| n.replace('.', "/") + ".java") }
+            else if l.starts_with("// Address 0x") { lines.get(i + 1).and_then(|n| n.split(['(', ' ']).nth(1)).map(String::from) } else { None };
+        if let Some(name) = name {
+            if let Some(f) = v.last_mut() { f.to = i }
+            v.push(CodeFile { name, from: i, to: lines.len() });
+        }
+    }
+    v
+}
+
+/// A name from inside a suspicious file, made safe to use on the disk.
+fn safe_part(t: &str) -> String {
+    let c: String = t.chars().take(80).map(|c| if c.is_alphanumeric() || "_-$+. ".contains(c) { c } else { '_' }).collect();
+    let c = c.trim_matches([' ', '.']);
+    let stem = c.split('.').next().unwrap_or("").trim().to_lowercase();
+    let device = matches!(stem.as_str(), "" | "con" | "prn" | "aux" | "nul" | "conin$" | "conout$") || (stem.chars().count() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")));
+    if device { format!("_{c}") } else { c.into() }
+}
+
+/// Writes the code as text files into a new folder. Nothing is overwritten.
+pub fn save_code(folder: &Path, program: &str, native: bool, files: &[CodeFile], lines: &[String]) -> Result<(PathBuf, usize)> {
+    let base = format!("{} code", safe_part(program));
+    let root = (1..1000).map(|n| folder.join(if n == 1 { base.clone() } else { format!("{base} {n}") })).find(|p| !p.exists()).context("too many folders with this name")?;
+    std::fs::create_dir_all(&root)?;
+    if native { std::fs::write(root.join("program.c"), lines.join("\r\n"))?; return Ok((root, 1)) }
+    let mut used = std::collections::HashSet::new();
+    for f in files {
+        let (name, end) = f.name.rsplit_once('.').unwrap_or((&f.name, "txt"));
+        let parts: Vec<String> = name.split('/').filter(|p| !p.is_empty()).map(safe_part).collect();
+        let stem = parts.join("\\");
+        let (mut to, mut n) = (stem.clone(), 1);
+        // Windows sees A and a as the same name; scrambled programs use both.
+        while !used.insert(to.to_lowercase()) { n += 1; to = format!("{stem}_{n}") }
+        let to = root.join(format!("{to}.{end}"));
+        if let Some(d) = to.parent() { std::fs::create_dir_all(d)? }
+        std::fs::write(&to, lines[f.from..f.to].join("\r\n")).with_context(|| format!("could not write {}", to.display()))?;
+    }
+    Ok((root, files.len()))
 }
 
 /// One file to look at. `inside` leads through archives: position and name at each level.
@@ -429,15 +519,39 @@ fn worker(job: Job) -> Result<Lab> {
             pe::Signature::Valid => "Valid".into(), pe::Signature::Invalid => "Invalid".into(), pe::Signature::NotEmbedded => "None embedded (Windows' own files are often signed separately)".to_string(),
         }
     };
+    let mut language = String::from("native");
+    let mut abilities = info.as_ref().map(|i| decompile::abilities(&i.imports)).unwrap_or_default();
+    let guard = std::panic::AssertUnwindSafe(&engine);
+    let managed = if info.as_ref().is_some_and(|i| i.is_dotnet) {
+        std::panic::catch_unwind(|| pe::clr(&safe).and_then(|c| dotnet::decompile(&c))).ok().flatten().map(|r| {
+            abilities.extend(decompile::abilities(&r.native));
+            abilities.splice(0..0, stack::abilities(dotnet::ABILITIES, &r.calls, &r.texts));
+            language = ".NET".into();
+            r.out
+        })
+    } else if info.is_none() || borealis_engine::container(&safe).is_some() {
+        // Also Java programs packed into an EXE: the JAR sits behind the starter.
+        std::panic::catch_unwind(|| {
+            let mut d = java::Decompiler::default();
+            if safe.starts_with(&[0xca, 0xfe, 0xba, 0xbe]) { d.add(&safe); } else if let Some(a) = borealis_engine::container(&safe) {
+                borealis_archives::walk(a, guard.limits.clone(), guard.password.as_deref(), &mut |e| if e.path.ends_with(".class") && let Some(b) = e.data { d.add(b); });
+            }
+            d
+        }).ok().filter(|d| !d.out.pseudo.is_empty()).map(|d| {
+            abilities.splice(0..0, stack::abilities(java::ABILITIES, &d.calls, &d.texts));
+            language = "Java".into();
+            d.out
+        })
+    } else { None };
     // .NET files hold no native code worth reading, only a small starter.
-    let code = info.as_ref().filter(|i| !i.is_dotnet).and_then(|_| std::panic::catch_unwind(|| pe::image(&safe).map(|i| decompile::decompile(&i))).ok().flatten()).unwrap_or_default();
+    let code = if let Some(m) = managed { m } else { info.as_ref().filter(|i| !i.is_dotnet).and_then(|_| std::panic::catch_unwind(|| pe::image(&safe).map(|i| decompile::decompile(&i))).ok().flatten()).unwrap_or_default() };
     let resources = std::panic::catch_unwind(|| pe::resources(&safe)).unwrap_or_default();
     let archive = info.is_none() && borealis_engine::container(&data).is_some();
-    let text = if info.is_none() && !archive { decompile::text_lines(&data).unwrap_or_default() } else { vec![] };
+    let text = if info.is_none() && !archive && language != "Java" { decompile::text_lines(&data).unwrap_or_default() } else { vec![] };
     let mut strings = if archive || !text.is_empty() { vec![] } else { pe::strings(&data, 6, 20_000) };
     strings.iter_mut().for_each(|s| *s = s.chars().take(400).collect());
-    let abilities = info.as_ref().map(|i| decompile::abilities(&i.imports)).unwrap_or_default();
-    Ok(Lab { report, pe: info, signature, strings, resources, disasm: code.asm, pseudo: code.pseudo, functions: code.functions, complete: code.complete, text, abilities })
+    let files = code_files(&language, &code.pseudo);
+    Ok(Lab { files, language, report, pe: info, signature, strings, resources, disasm: code.asm, pseudo: code.pseudo, functions: code.functions, complete: code.complete, text, abilities })
 }
 // ---------------------------------------------------------------- Windows start-up entry
 
@@ -467,6 +581,29 @@ pub fn set_start_with_windows(on: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_is_split_and_saved_safely() {
+        let l = |t: &str| t.lines().map(String::from).collect::<Vec<_>>();
+        let net = l("using System;\n\nnamespace A.B;\n\npublic class One : Two {\n    void X() {\n    }\n}\n\ninternal enum E {\n    a = 1,\n}\n\n// No namespace\n\nclass Z<T> {\n}");
+        let v = code_files(".NET", &net);
+        assert_eq!(v.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["A/B/One.cs", "A/B/E.cs", "Z.cs", "Used namespaces.cs"]);
+        assert_eq!(net[v[1].from], "internal enum E {");
+        let java = l("// ===== a.B =====\nclass B {\n}\n\n// ===== a.b =====\nclass b {\n}\n// ===== ../../nul =====\nx");
+        let v = code_files("Java", &java);
+        assert_eq!(v.len(), 3);
+        let c = code_files("native", &l("// Address 0x401000\ni64 sub_401000() {\n}\n\n// Address 0x401100\ni32 start() {\n}"));
+        assert_eq!((c[0].name.as_str(), c[1].name.as_str(), c[0].to), ("sub_401000", "start", 4));
+        let d = std::env::temp_dir().join(format!("borealis-code-test-{}", std::process::id()));
+        let (root, n) = save_code(&d, "x.jar", false, &v, &java).unwrap();
+        assert_eq!(n, 3);
+        assert!(root.join("a\\B.java").is_file() && root.join("a\\b_2.java").is_file());
+        let mut all = vec![];
+        let mut todo = vec![d.clone()];
+        while let Some(p) = todo.pop() { for e in std::fs::read_dir(p).unwrap().flatten() { if e.path().is_dir() { todo.push(e.path()) } else { all.push(e.path()) } } }
+        assert!(all.len() == 3 && all.iter().all(|p| p.starts_with(&root)), "{all:?}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn tells_encrypted_from_text() {

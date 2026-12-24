@@ -70,7 +70,7 @@ pub fn check(engine: &Engine, guard: &DownloadGuard, path: &Path) -> Result<(Fil
 struct Pending { size: u64, changed: Instant, first: Instant }
 
 /// Runs until `stop` returns true. Config changes on disk are picked up live.
-pub fn run(stop: &dyn Fn() -> bool, on_result: &mut dyn FnMut(&Path, Result<(FileReport, Outcome)>)) -> Result<()> {
+pub fn run(stop: &dyn Fn() -> bool, on_result: &mut dyn FnMut(&Path, Option<String>, Result<(FileReport, Outcome)>)) -> Result<()> {
     let mut cfg = Config::load()?;
     let mut engine = Engine::new(&cfg)?;
     let folders = cfg.downloads.watched();
@@ -98,17 +98,6 @@ pub fn run(stop: &dyn Fn() -> bool, on_result: &mut dyn FnMut(&Path, Result<(Fil
             Err(RecvTimeoutError::Disconnected) => bail!("the folder watcher stopped"),
             _ => {}
         }
-        if reloaded.elapsed() > Duration::from_secs(3) {
-            reloaded = Instant::now();
-            match Config::load() {
-                Ok(new) => {
-                    if new.trusted_hashes != cfg.trusted_hashes { engine = Engine::new(&new)? }
-                    if new.downloads.watched() != folders { bail!("the watched folders changed; start protection again") }
-                    cfg = new;
-                }
-                Err(e) => eprintln!("keeping previous settings: {e:#}"),
-            }
-        }
         let mut ready = vec![];
         pending.retain(|p, s| {
             if s.changed.elapsed() < SETTLE { return true }
@@ -127,8 +116,21 @@ pub fn run(stop: &dyn Fn() -> bool, on_result: &mut dyn FnMut(&Path, Result<(Fil
             ready.push(p.clone());
             false
         });
+        // Also before every check: a file the user just allowed must not be taken again.
+        if !ready.is_empty() || reloaded.elapsed() > Duration::from_secs(3) {
+            reloaded = Instant::now();
+            match Config::load() {
+                Ok(new) => {
+                    if new.trusted_hashes != cfg.trusted_hashes { engine = Engine::new(&new)? }
+                    if new.downloads.watched() != folders { bail!("the watched folders changed; start protection again") }
+                    cfg = new;
+                }
+                Err(e) => eprintln!("keeping previous settings: {e:#}"),
+            }
+        }
         for p in ready {
-            if cfg.downloads.enabled { on_result(&p, check(&engine, &cfg.downloads, &p)) }
+            // The website is stored with the file, so read it before the file is moved.
+            if cfg.downloads.enabled { let host = source_host(&p); on_result(&p, host, check(&engine, &cfg.downloads, &p)) }
         }
     }
     Ok(())

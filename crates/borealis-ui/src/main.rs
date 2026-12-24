@@ -3,6 +3,11 @@
 
 mod backend;
 mod decompile;
+mod dotnet;
+mod java;
+#[cfg(test)]
+mod managed_tests;
+mod stack;
 mod fonts;
 mod gfx;
 mod pages;

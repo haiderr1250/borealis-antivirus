@@ -51,8 +51,11 @@ pub const PAGES: [(Page, &str, &str); 10] = [
 
 pub struct Toast { pub level: Level, pub title: String, pub body: String, pub time: u64, pub born: Instant, pub closed: bool }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Choice { Allow, Delete, Quarantine, Leave }
+
 #[derive(Clone)]
-pub enum Ask { Delete(quarantine::Item), Restore(quarantine::Item, bool), Quarantine(Vec<FileReport>), Trust(FileReport), Details(quarantine::Item), InstallUpdate }
+pub enum Ask { Alert(Box<Alert>), Background, Delete(quarantine::Item), Restore(quarantine::Item, bool), Quarantine(Vec<FileReport>), Trust(FileReport), Details(quarantine::Item), InstallUpdate }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum WindowCmd { Minimise, Maximise, Close, Quit }
@@ -89,6 +92,10 @@ pub struct App {
     pub lab_next: Option<Job>,
     pub lab_outer: Vec<(Box<Lab>, Job)>,
     pub lab_filter: usize,
+    /// The part of the decompiled code being shown.
+    pub lab_file: usize,
+    /// Flagged downloads the user has not decided about yet.
+    pub alerts: std::collections::VecDeque<Box<Alert>>,
     pub lab_password: String,
     pub exe_tab: usize,
     pub search: String,
@@ -414,7 +421,7 @@ impl App {
     }
     pub fn back(&mut self) {
         if self.lab_busy { return }
-        if let Some((l, j)) = self.lab_outer.pop() { (self.lab, self.lab_job, self.exe_tab) = (Some(l), Some(j), 0); self.search.clear() }
+        if let Some((l, j)) = self.lab_outer.pop() { (self.lab, self.lab_job, self.exe_tab) = (Some(l), Some(j), 0); self.lab_file = 0; self.search.clear() }
     }
     fn lab_opened(&mut self, l: Box<Lab>) {
         let next = self.lab_next.take();
@@ -422,7 +429,12 @@ impl App {
         // The same file again, now with a password: the way back stays.
         let again = next.as_ref().zip(self.lab_job.as_ref()).is_some_and(|(n, j)| n.path == j.path && n.inside.len() == j.inside.len() && n.password != j.password);
         match (self.lab.take(), self.lab_job.take()) { (Some(l), Some(j)) if deeper => self.lab_outer.push((l, j)), _ if again => {} _ => { self.lab_outer.clear(); self.lab_filter = 0 } }
+        // Start at the class that holds the start of the program.
+        self.lab_file = l.pseudo.iter().position(|t| t.trim() == "// The program starts here.").and_then(|i| l.files.iter().position(|f| (f.from..f.to).contains(&i))).unwrap_or(0);
+        let code = deeper && !l.report.is_threat();
         (self.lab, self.lab_job, self.exe_tab) = (Some(l), next, 0);
+        // A file picked from the list shows its code at once, unless it is a threat.
+        if code { self.exe_tab = self.lab_tabs().iter().position(|t| matches!(t, crate::pages::Tab::Text | crate::pages::Tab::Decompiled) && self.lab.as_ref().is_some_and(|l| !l.text.is_empty() || !l.pseudo.is_empty())).unwrap_or(0) }
         self.search.clear();
         self.lab_password.clear();
     }
@@ -457,6 +469,7 @@ impl App {
             match m {
                 Msg::Toast(l, t, b) => self.toast(l, &t, b),
                 Msg::Changed => self.refresh(),
+                Msg::Alert(a) => self.alerts.push_back(a),
                 Msg::Protection(v) => self.guard_live = v && self.guard.is_some(),
                 Msg::Ransomware(v) => self.ransom_live = v && self.ransom.is_some(),
                 Msg::Info { rules, hashes } => self.info = Some((rules, hashes)),
@@ -502,6 +515,16 @@ impl App {
             Pick::Exclusion => { if !self.prefs.exclusions.contains(&first) { self.prefs.exclusions.push(first) } self.save() }
             Pick::Protected => { if !self.prefs.protected.contains(&first) { self.prefs.protected.push(first) } let on = self.prefs.ransomware; self.set_ransomware(on) }
             Pick::Watch => { self.edit_config(|c| { let mut f = c.downloads.watched(); if !f.contains(&first) { f.push(first) } c.downloads.folders = f }); if self.cfg.downloads.enabled { self.set_protection(true) } }
+            Pick::Code => {
+                let Some(l) = &self.lab else { return };
+                let (files, lines, native, name, tx) = (l.files.clone(), l.pseudo.clone(), l.language == "native", crate::pages::name_of(&l.report.path).to_string(), self.tx.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(match save_code(&first, &name, native, &files, &lines) {
+                        Ok((p, n)) => Msg::Toast(Level::Good, "Code saved".into(), format!("{n} file(s) in {}", p.display())),
+                        Err(e) => Msg::Toast(Level::Bad, "The code was not saved".into(), format!("{e:#}")),
+                    });
+                });
+            }
             Pick::Report => {
                 let Some(l) = &self.lab else { return };
                 let r = if first.extension().is_some_and(|e| e.eq_ignore_ascii_case("html")) { Ok(crate::pages::html_report(l).into_bytes()) } else { serde_json::to_vec_pretty(&**l).map_err(anyhow::Error::from) };
@@ -514,12 +537,75 @@ impl App {
         std::thread::spawn(move || {
             let d = rfd::FileDialog::new();
             let p = match &k {
-                Pick::Exclusion | Pick::Protected | Pick::Watch => d.pick_folder().into_iter().collect(),
+                Pick::Exclusion | Pick::Protected | Pick::Watch | Pick::Code => d.pick_folder().into_iter().collect(),
                 Pick::Report => d.add_filter("Web page", &["html"]).add_filter("JSON", &["json"]).set_file_name("borealis-report.html").save_file().into_iter().collect(),
-                Pick::Exe => d.add_filter("Programs, archives and scripts", &["exe", "dll", "sys", "scr", "ocx", "cpl", "com", "msi", "zip", "rar", "7z", "tar", "gz", "tgz", "xz", "bz2", "cab", "jar", "apk", "docx", "docm", "xlsx", "xlsm", "pptx", "bat", "cmd", "ps1", "js", "vbs", "hta", "wsf", "py"]).add_filter("All files", &["*"]).pick_file().into_iter().collect(),
+                Pick::Exe => d.add_filter("Programs, archives and scripts", &["exe", "dll", "sys", "scr", "ocx", "cpl", "com", "msi", "zip", "rar", "7z", "tar", "gz", "tgz", "xz", "bz2", "cab", "jar", "class", "apk", "docx", "docm", "xlsx", "xlsm", "pptx", "bat", "cmd", "ps1", "js", "vbs", "hta", "wsf", "py"]).add_filter("All files", &["*"]).pick_file().into_iter().collect(),
             };
             let _ = tx.send(Msg::Picked(k, p));
         });
+    }
+    /// What the user chose for a flagged download.
+    pub fn decide(&mut self, al: &Alert, c: Choice) {
+        let item = al.item.as_ref().map(|id| quarantine::get(id));
+        match (c, item) {
+            (Choice::Leave, _) | (Choice::Quarantine, Some(_)) => {}
+            (Choice::Allow, Some(Ok(i))) => self.confirm(Ask::Restore(i, true)),
+            (Choice::Delete, Some(Ok(i))) => self.confirm(Ask::Delete(i)),
+            (_, Some(Err(e))) => self.toast(Level::Bad, "The file is no longer in quarantine", format!("{e:#}")),
+            (Choice::Allow, None) => self.confirm(Ask::Trust(al.report.clone())),
+            (_, None) => self.confirm(Ask::Quarantine(vec![al.report.clone()])),
+        }
+    }
+    fn alert_dialog(&mut self, ui: &Ui, al: &Alert) {
+        let s = self.s;
+        let blocked = al.item.is_some();
+        let known = al.report.status == Status::ConfirmedMatch;
+        let z = [600.0 * s, 430.0 * s];
+        unsafe {
+            // SAFETY: plain setters on the current Dear ImGui context, called between new_frame and render.
+            imgui::sys::igSetNextWindowPos(imgui::sys::ImVec2 { x: (self.size[0] - z[0]) / 2.0, y: (self.size[1] - z[1]) / 2.0 }, 1, imgui::sys::ImVec2 { x: 0.0, y: 0.0 });
+            imgui::sys::igSetNextWindowSize(imgui::sys::ImVec2 { x: z[0], y: z[1] }, 1);
+        }
+        let _c = ui.push_style_color(StyleColor::PopupBg, [0.0; 4]);
+        let _p = ui.push_style_var(StyleVar::WindowPadding([0.0; 2]));
+        let _b = ui.push_style_var(StyleVar::PopupBorderSize(0.0));
+        let mut choice = None;
+        ui.modal_popup_config("ask").title_bar(false).resizable(false).movable(false).build(|| {
+            let p = ui.window_pos();
+            let col = if known { RED } else { AMBER };
+            ui.get_window_draw_list().add_rect(p, [p[0] + z[0], p[1] + z[1]], self.panel()).filled(true).rounding(18.0 * s).build();
+            self.glass(ui, p, z, 18.0 * s, a(col, 0.5));
+            let (x, w) = (p[0] + 26.0 * s, z[0] - 52.0 * s);
+            self.text(ui, [x, p[1] + 20.0 * s], self.fonts.title, self.text_col(), if blocked { "Download blocked" } else { "Suspicious download" });
+            let name = self.fit(ui, self.fonts.bold, crate::pages::name_of(&al.report.path), w);
+            self.text(ui, [x, p[1] + 62.0 * s], self.fonts.bold, self.text_col(), name);
+            let from = al.source.as_ref().map_or(al.report.path.clone(), |h| format!("Downloaded from {h}"));
+            let from = self.fit(ui, self.fonts.small, &from, w);
+            self.text(ui, [x, p[1] + 88.0 * s], self.fonts.small, self.dim(), from);
+            self.pill(ui, [x, p[1] + 114.0 * s], col, if known { "Known threat" } else { "Suspicious, not proven" });
+            let mut found: Vec<&Evidence> = al.report.evidence.iter().chain(al.report.members.iter().flat_map(|m| &m.evidence)).filter(|e| e.kind != EvidenceKind::Limitation).collect();
+            found.sort_by_key(|e| std::cmp::Reverse(e.weight));
+            let mut t = format!("Reason: {}.\n", al.reason);
+            for e in found.iter().take(3) { t += &format!("\n- {}: {}", e.name, e.detail.chars().take(120).collect::<String>()) }
+            if found.len() > 3 { t += &format!("\n- and {} more", found.len() - 3) }
+            t += if blocked { "\n\nThe file is locked away in quarantine and cannot run." } else { "\n\nThe file is still there. Do not open it if you do not trust it." };
+            self.wrapped(ui, [x, p[1] + 150.0 * s], w, self.fonts.body, self.dim(), &t);
+            let y = p[1] + z[1] - 60.0 * s;
+            if !self.alerts.is_empty() {
+                let t = format!("{} more waiting", self.alerts.len());
+                let tw = self.measure(ui, self.fonts.small, &t)[0];
+                self.text(ui, [p[0] + z[0] - tw - 26.0 * s, p[1] + 28.0 * s], self.fonts.small, self.dim(), t);
+            }
+            let bw = (w - 20.0 * s) / 3.0;
+            let list = if blocked { [("Always allow it", AMBER, Choice::Allow), ("Delete it", RED, Choice::Delete), ("Keep it blocked", GREEN, Choice::Quarantine)] }
+                else { [("Always allow it", AMBER, Choice::Allow), ("Decide later", [0.0; 4], Choice::Leave), ("Quarantine", GREEN, Choice::Quarantine)] };
+            for (i, (t, c, what)) in list.iter().enumerate() {
+                if self.button_at(ui, &format!("alert{i}"), [x + i as f32 * (bw + 10.0 * s), y], [bw, 38.0 * s], "", t, *c, true) { choice = Some(*what) }
+            }
+            if ui.is_key_pressed(imgui::Key::Escape) { choice = Some(Choice::Leave) }
+            if choice.is_some() { ui.close_current_popup() }
+        });
+        if let Some(c) = choice { self.ask = None; self.decide(al, c) }
     }
     pub fn question(&mut self, q: Ask) { self.ask = Some(q); self.open_ask = true }
 
@@ -528,7 +614,7 @@ impl App {
             Ask::Delete(i) => match quarantine::delete(&i.id) { Ok(()) => self.toast(Level::Info, "Deleted permanently", i.original_path.display().to_string()), Err(e) => self.toast(Level::Bad, "Not deleted", format!("{e:#}")) },
             Ask::Restore(i, trust) => {
                 // Trust first, or live protection would take the file straight back.
-                if trust { self.edit_config(|c| if !c.trusted_hashes.contains(&i.sha256) { c.trusted_hashes.push(i.sha256.clone()) }) }
+                if trust { self.edit_config(|c| c.trust(&i.sha256, &i.original_path.display().to_string())) }
                 match quarantine::restore(&i.id) { Ok(_) => self.toast(Level::Info, "Restored", i.original_path.display().to_string()), Err(e) => self.toast(Level::Bad, "Not restored", format!("{e:#}")) }
             }
             Ask::Quarantine(l) => {
@@ -537,7 +623,9 @@ impl App {
                 if ok > 0 { self.toast(Level::Good, "Quarantine completed", format!("{ok} file(s) are encrypted and can no longer run.")) }
                 if let Some(e) = bad.first() { self.toast(Level::Bad, &format!("{} file(s) could not be moved", bad.len()), e.clone()) }
             }
-            Ask::Trust(r) => { self.edit_config(|c| if !c.trusted_hashes.contains(&r.sha256) { c.trusted_hashes.push(r.sha256.clone()) }); self.findings.retain(|f| f.sha256 != r.sha256) }
+            Ask::Alert(_) => {}
+            Ask::Background => match set_start_with_windows(true) { Ok(()) => { self.autostart = true; self.toast(Level::Good, "Background protection is ready", "Borealis starts with Windows and checks new downloads.".into()) } Err(e) => self.toast(Level::Bad, "Windows did not accept the change", format!("{e:#}")) },
+            Ask::Trust(r) => { self.edit_config(|c| c.trust(&r.sha256, &r.path)); self.findings.retain(|f| f.sha256 != r.sha256) }
             Ask::InstallUpdate => if let Some(v) = self.verified.take() { crate::mark_closed(); match borealis_updater::launch(v) { Ok(()) => self.cmds.push(WindowCmd::Quit), Err(e) => { crate::mark_running(); self.toast(Level::Bad, "The update did not start", format!("{e:#}")) } } },
             Ask::Details(_) => {}
         }
@@ -649,10 +737,14 @@ impl App {
     }
 
     fn dialog(&mut self, ui: &Ui) {
+        if self.ask.is_none() && let Some(a) = self.alerts.pop_front() { self.question(Ask::Alert(a)) }
         if self.open_ask { ui.open_popup("ask"); self.open_ask = false }
         let Some(q) = self.ask.clone() else { return };
+        if let Ask::Alert(a) = &q { return self.alert_dialog(ui, a) }
         let s = self.s;
         let (title, body, go, col) = match &q {
+            Ask::Alert(_) => return,
+            Ask::Background => ("Protect you in the background?", "Borealis can start with Windows and stay next to the clock. It then checks every new file in your Downloads folder and on your desktop, and tells you when it blocks something.\n\nYou can change this in Settings.".into(), "Yes, start it", GREEN),
             Ask::Delete(i) => ("Delete permanently?", format!("{}\n\nThis cannot be undone.", i.original_path.display()), "Delete", RED),
             Ask::Restore(i, _) => ("Restore this file?", format!("{}\n\nIt was quarantined because: {}. Only restore it if you are sure it is safe.", i.original_path.display(), i.reason), "Restore", AMBER),
             Ask::Quarantine(l) if l.len() == 1 => ("Move to quarantine?", format!("{}\n\nThe file is encrypted and cannot run. You can restore it later.", l[0].path), "Quarantine", GREEN),
@@ -690,6 +782,7 @@ impl App {
             if ui.is_key_pressed(imgui::Key::Escape) { result = Some(false) }
             if result.is_some() { ui.close_current_popup() }
         });
+        if result.is_some() && matches!(q, Ask::Background) { self.prefs.asked_background = true; self.save() }
         if let Some(yes) = result { if let Some(q) = self.ask.take() && yes { self.confirm(q) } }
     }
 

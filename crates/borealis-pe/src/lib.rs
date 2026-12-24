@@ -60,7 +60,7 @@ pub fn parse(data: &[u8]) -> Result<PeInfo> {
             0x8664 => "x64".into(), 0x14c => "x86".into(), 0xaa64 => "ARM64".into(), m => format!("unknown (0x{m:x})"),
         },
         is_dll: pe.is_lib,
-        is_dotnet: libraries.iter().any(|l| l.eq_ignore_ascii_case("mscoree.dll")),
+        is_dotnet: clr_header(&pe).is_some(),
         entry_point: pe.entry as u64,
         timestamp: pe.header.coff_header.time_date_stamp,
         sections,
@@ -75,6 +75,31 @@ pub fn overlay(data: &[u8]) -> Option<&[u8]> {
     let pe = PE::parse(data).ok()?;
     let end = pe.sections.iter().map(|s| (s.pointer_to_raw_data as usize).saturating_add(s.size_of_raw_data as usize)).max()?;
     data.get(end..).filter(|d| !d.is_empty())
+}
+
+fn clr_header(pe: &PE) -> Option<u32> { pe.header.optional_header?.data_directories.get_clr_runtime_header().map(|d| d.virtual_address).filter(|a| *a != 0) }
+
+/// The .NET part of a program.
+pub struct Clr<'a> { sections: Vec<(u32, &'a [u8])>, pub metadata: &'a [u8], pub entry: u32 }
+impl<'a> Clr<'a> {
+    /// Everything from this address to the end of its section.
+    pub fn at(&self, rva: u32) -> Option<&'a [u8]> { self.sections.iter().find_map(|s| s.1.get(rva.checked_sub(s.0)? as usize..).filter(|d| !d.is_empty())) }
+}
+
+pub fn clr(data: &[u8]) -> Option<Clr<'_>> {
+    let pe = PE::parse(data).ok()?;
+    let sections = pe.sections.iter().map(|s| {
+        let from = (s.pointer_to_raw_data as usize).min(data.len());
+        (s.virtual_address, &data[from..from.saturating_add(s.size_of_raw_data as usize).min(data.len())])
+    }).collect();
+    let mut c = Clr { sections, metadata: &[], entry: 0 };
+    let h = c.at(clr_header(&pe)?)?;
+    let word = |o: usize| Some(u32::from_le_bytes(h.get(o..o + 4)?.try_into().ok()?));
+    let m = c.at(word(8)?)?;
+    c.metadata = &m[..m.len().min(word(12)? as usize)];
+    // With flag 16 the entry point is native code.
+    if word(16)? & 16 == 0 { c.entry = word(20)? }
+    Some(c)
 }
 
 /// One section as it would appear in memory.

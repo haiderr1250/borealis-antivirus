@@ -348,7 +348,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Downloads { cmd } => downloads(cmd, j)?,
         Cmd::Protect => {
             println!("Watching {:?}. Press Ctrl+C to stop.", Config::load()?.downloads.watched());
-            borealis_monitor::run(&|| false, &mut |p, res| match res {
+            borealis_monitor::run(&|| false, &mut |p, _, res| match res {
                 Ok((r, o)) if j => println!("{}", json!({"path": r.path, "score": r.score, "status": r.status, "outcome": format!("{o:?}")})),
                 Ok((r, Outcome::Allowed)) => println!("allowed   {} (score {}, {:?})", r.path, r.score, r.status),
                 Ok((r, Outcome::Warned(why))) => println!("WARNING   {}: {why}", r.path),

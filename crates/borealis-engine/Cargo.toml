@@ -10,6 +10,11 @@ borealis-archives = { version = "0.1.0", path = "../borealis-archives" }
 borealis-core = { version = "0.1.0", path = "../borealis-core" }
 borealis-pe = { version = "0.1.0", path = "../borealis-pe" }
 yara-x = "1.25.0"
+flate2 = "1"
+
+[build-dependencies]
+flate2 = "1"
+yara-x = "1.25.0"
 
 [dev-dependencies]
 zip = "9.10.1"

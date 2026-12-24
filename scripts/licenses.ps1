@@ -48,6 +48,8 @@ try {
     foreach ($t in $texts.Keys) {
         [void]$out.AppendLine("`n" + ('=' * 78) + "`n" + ($texts[$t] -join ', ') + "`n" + ('-' * 78) + "`n$t")
     }
+    # The malware rules inside the program.
+    [void]$out.AppendLine("`n" + ('=' * 78) + "`nReversingLabs YARA rules (https://github.com/reversinglabs/reversinglabs-yara-rules)`n" + ('-' * 78) + "`n" + [IO.File]::ReadAllText("$root\rules\reversinglabs-LICENSE.txt").Trim())
     # The Rust standard library is also part of the program.
     $std = "$doc\rust\COPYRIGHT-library.html"
     if (-not (Test-Path $std)) { throw 'The Rust standard library notices are missing' }

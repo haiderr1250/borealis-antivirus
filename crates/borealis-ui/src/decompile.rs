@@ -14,8 +14,9 @@ const TIME: Duration = Duration::from_secs(15);
 #[derive(Default)]
 pub struct Output { pub asm: Vec<String>, pub pseudo: Vec<String>, pub functions: usize, pub complete: bool }
 
-enum Kind { Plain, If(String, String, u64), Jump(u64) }
-struct Line { ip: u64, text: String, kind: Kind, gone: bool }
+/// `Try` holds the end of the guarded code and each handler: its heading, start and end. `End` leaves the function.
+pub enum Kind { Plain, If(String, String, u64), Jump(u64), Switch(Vec<(String, u64)>), Try(u64, Vec<(String, u64, u64)>), End }
+pub struct Line { pub ip: u64, pub text: String, pub kind: Kind, pub gone: bool }
 
 /// A value waiting to become a call argument.
 struct Pending { line: usize, reg: Reg, expr: String, sources: Vec<Reg>, reads_memory: bool, movable: bool }
@@ -194,15 +195,7 @@ impl<'a> Code<'a> {
         let lines = self.lift(start, body);
         out.push(format!("// Address 0x{start:x}{}", if body.len() >= MAX_INSTRUCTIONS { ", too long to show completely" } else { "" }));
         out.push(format!("{} {}() {{", if self.img.bits == 64 { "i64" } else { "i32" }, self.name(start)));
-        let index = |t: u64| body.contains_key(&t).then(|| lines.partition_point(|l| l.ip < t));
-        let mut loops: HashMap<usize, Vec<usize>> = HashMap::new();
-        for (k, l) in lines.iter().enumerate() {
-            if let Kind::If(_, _, t) | Kind::Jump(t) = l.kind && t <= l.ip && let Some(h) = index(t).filter(|h| *h <= k) { loops.entry(h).or_default().push(k) }
-        }
-        let mut w = Writer { lines: &lines, index: &index, loops, used: BTreeSet::new(), labelled: HashSet::new(), out: vec![] };
-        w.block(0, lines.len(), 1, None, lines.len());
-        let used = std::mem::take(&mut w.used);
-        out.extend(w.out.into_iter().filter(|(label, _)| label.is_none_or(|l| used.contains(&l))).map(|(_, t)| t));
+        out.extend(structure(&lines, &|t| body.contains_key(&t), 1));
         out.push("}".into());
         out.push(String::new());
     }
@@ -338,6 +331,23 @@ fn condition(cc: CC, f: Option<(&str, &str, bool)>) -> (String, String) {
     }
 }
 
+/// The finished text of one function. `valid` tells which addresses belong to it.
+pub fn structure(lines: &[Line], valid: &dyn Fn(u64) -> bool, depth: usize) -> Vec<String> {
+    let index = |t: u64| valid(t).then(|| lines.partition_point(|l| l.ip < t));
+    let mut loops: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (k, l) in lines.iter().enumerate() {
+        if let Kind::If(_, _, t) | Kind::Jump(t) = l.kind && t <= l.ip && let Some(mut h) = index(t).filter(|h| *h <= k) {
+            // A loop that lies completely inside guarded code starts after the "try".
+            while h < k && let Kind::Try(end, _) = &lines[h].kind && *end > l.ip { h += 1 }
+            loops.entry(h).or_default().push(k)
+        }
+    }
+    let mut w = Writer { lines, index: &index, loops, used: BTreeSet::new(), labelled: HashSet::new(), out: vec![] };
+    w.block(0, lines.len(), depth, None, lines.len());
+    let used = std::mem::take(&mut w.used);
+    w.out.into_iter().filter(|(label, _)| label.is_none_or(|l| used.contains(&l))).map(|(_, t)| t).collect()
+}
+
 /// Turns jumps into if, else and loops where they nest cleanly. Everything else stays a goto.
 struct Writer<'l> {
     lines: &'l [Line],
@@ -364,6 +374,14 @@ impl Writer<'_> {
             let l = &self.lines[p];
             if self.labelled.insert(l.ip) { self.out.push((Some(l.ip), format!("loc_{:x}:", l.ip))) }
             if let Some(end) = self.loops.get(&p).and_then(|v| v.iter().copied().filter(|e| *e < hi && !deep).max()) {
+                // A test at the top that leaves the loop is its condition.
+                if let (Kind::Jump(_), Kind::If(_, no, t)) = (&self.lines[end].kind, &l.kind) && end > p && (self.index)(*t) == Some(end + 1) {
+                    self.put(depth, &format!("while ({no}) {{"));
+                    self.block(p + 1, end, depth + 1, Some(end + 1), end);
+                    self.put(depth, "}");
+                    p = end + 1;
+                    continue;
+                }
                 let until = match &self.lines[end].kind { Kind::If(yes, ..) => Some(yes.clone()), _ => None };
                 self.put(depth, if until.is_some() { "do {" } else { "while (true) {" });
                 // The loop's own label is already written, so its first line must not start the same loop again.
@@ -374,7 +392,43 @@ impl Writer<'_> {
                 continue;
             }
             match &l.kind {
-                Kind::Plain => self.put(depth, &l.text),
+                Kind::Plain | Kind::End => self.put(depth, &l.text),
+                Kind::Switch(cases) => {
+                    self.put(depth, &l.text);
+                    let mut k = 0;
+                    while k < cases.len() {
+                        let mut names = vec![];
+                        let to = cases[k].1;
+                        while k < cases.len() && cases[k].1 == to { names.push(cases[k].0.as_str()); k += 1 }
+                        let g = if exit.is_some() && (self.index)(to) == exit { "break;".into() } else { self.goto(to) };
+                        self.put(depth + 1, &format!("{} {g}", names.join(" ")));
+                    }
+                    self.put(depth, "}");
+                }
+                Kind::Try(end, handlers) => {
+                    let place = |t: u64| self.lines.partition_point(|l| l.ip < t);
+                    let e = place(*end);
+                    let hs: Vec<(usize, usize)> = handlers.iter().map(|h| (place(h.1), place(h.2))).collect();
+                    let last = hs.last().map_or(e, |h| h.1);
+                    let tidy = !deep && e > p && last <= hi && hs.first().is_some_and(|h| h.0 >= e && h.0 <= e + 1) && hs.iter().all(|h| h.1 >= h.0) && hs.windows(2).all(|w| w[0].1 == w[1].0);
+                    // One line may sit between the two: the jump over the handler.
+                    if tidy && (hs[0].0 == e || matches!(self.lines[e].kind, Kind::Jump(_))) {
+                        self.put(depth, "try {");
+                        let first = hs[0].0;
+                        self.block(p + 1, first, depth + 1, exit, last);
+                        for (h, (a, b)) in handlers.iter().zip(&hs) {
+                            self.put(depth, &format!("}} {} {{", h.0));
+                            self.block(*a, *b, depth + 1, exit, last);
+                        }
+                        self.put(depth, "}");
+                        p = last;
+                        continue;
+                    }
+                    for h in handlers {
+                        let g = self.goto(h.1);
+                        self.put(depth, &format!("// try until {end:x}, then {}: {g}", h.0));
+                    }
+                }
                 Kind::If(yes, no, t) => match (self.index)(*t) {
                     Some(k) if k == p + 1 => {}
                     Some(k) if k > p && k <= hi && !deep => {
@@ -396,6 +450,19 @@ impl Writer<'_> {
                     Some(k) if Some(k) == exit => self.put(depth, &format!("if ({yes}) break;")),
                     _ => { let g = self.goto(*t); self.put(depth, &format!("if ({yes}) {g}")) }
                 },
+                // Compilers often put the condition of a loop at its end and jump there first.
+                Kind::Jump(t) if !deep && (self.index)(*t).is_some_and(|k| k > p + 1 && k < hi && matches!(self.lines[k].kind, Kind::If(..)) && self.loops.get(&(p + 1)).is_some_and(|v| v.iter().filter(|e| **e < hi).max() == Some(&k))) => {
+                    let k = (self.index)(*t).unwrap();
+                    let Kind::If(yes, ..) = &self.lines[k].kind else { unreachable!() };
+                    self.put(depth, &format!("while ({yes}) {{"));
+                    self.loops.remove(&(p + 1));
+                    self.block(p + 1, k, depth + 1, Some(k + 1), k);
+                    let ip = self.lines[k].ip;
+                    if self.labelled.insert(ip) { self.out.push((Some(ip), format!("loc_{ip:x}: // next round"))) }
+                    self.put(depth, "}");
+                    p = k + 1;
+                    continue;
+                }
                 Kind::Jump(t) => match (self.index)(*t) {
                     Some(k) if k == p + 1 || (p + 1 == hi && k == next) => {}
                     Some(k) if Some(k) == exit => self.put(depth, "break;"),

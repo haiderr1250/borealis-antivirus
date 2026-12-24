@@ -67,13 +67,14 @@ impl Shell {
         let mut app = App {
             tx, rx, fonts, s, size: [1.0; 2], maximised: false, focused: true, time: 0.0, page: Page::Overview, page_at: 0.0, anims: Default::default(), busy_anim: Default::default(),
             scan: None, findings: vec![], guard: None, guard_live: false, ransom: None, ransom_live: false, items: vec![], history: vec![], info: None,
-            lab: None, lab_busy: false, lab_error: None, exe_tab: 0, lab_job: None, lab_next: None, lab_outer: vec![], lab_filter: 0, lab_password: String::new(),
+            lab: None, lab_busy: false, lab_error: None, exe_tab: 0, lab_job: None, lab_next: None, lab_outer: vec![], lab_filter: 0, lab_file: 0, alerts: Default::default(), lab_password: String::new(),
             search: String::new(), input_ext: String::new(), input_domain: String::new(),
             toasts: vec![], balloons: vec![], bell: false, ask: None, open_ask: false, update: None, update_state: String::new(), update_busy: false, verified: None,
             sys: sysinfo::System::new().map_err(|e| anyhow::anyhow!("system information: {e}"))?, usage: (0.0, 0.0), usage_at: None, tick: Instant::now(), autostart: starts_with_windows(), cmds: vec![], prefs, cfg,
         };
         if let Some(e) = problem { app.toast(Level::Bad, "Your settings could not be read, so the defaults are used", e) }
         app.refresh();
+        if !cfg!(feature = "selftest") && !app.autostart && !app.prefs.asked_background { app.question(Ask::Background) }
         if app.cfg.downloads.enabled { app.guard = Some(start_protection(app.tx.clone())) }
         if app.prefs.ransomware { app.ransom = Some(start_ransomware(app.prefs.protected.clone(), app.tx.clone())) }
         let n = Instant::now();

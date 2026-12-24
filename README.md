@@ -8,17 +8,22 @@ The window is drawn with Dear ImGui and DirectX 11: no browser, no console.
 
 ## What it does
 - Smart Scan of the usual hiding places, plus dropped files and folders, with pause, resume, cancel and schedules
-- Checks new downloads while the app is open or in the tray
+- Runs in the tray and checks new files in Downloads and on the Desktop. A dangerous file is moved to quarantine and an
+  alert asks what to do: always allow it, delete it or keep it blocked
 - Encrypted quarantine with restore
 - Scanner: open an archive or a program to see every file inside, which ones are threats and why,
-  what a program is able to do, and its decompiled code. Files inside an archive open with a click
+  what a program is able to do, and its decompiled code (native programs, .NET and Java). Files inside an archive open with a click
+- Code browser: one entry per class (.NET, Java, also Java inside an `.exe`) or per function (native programs), with search and saving
 - Reads ZIP, RAR, 7Z, CAB, TAR, GZIP, BZIP2 and XZ, archives inside archives, and password-protected
   ZIP, RAR and 7Z when you enter the password
 - Warns about ransomware-like file changes
 - Dark and light theme
 
 "No threats found" is not proof that a file is safe. The decompiled code is approximate and is not the
-original source. .NET and Java programs are not decompiled.
+original source. Files with hidden (obfuscated) code stay hard to read.
+
+Malware is recognised with 309 open rules from [ReversingLabs](https://github.com/reversinglabs/reversinglabs-yara-rules)
+(MIT licence) and a few of our own. That covers only a small part of all malware.
 
 Files are never uploaded. The app only goes online to check GitHub for updates, when you ask it to.
 

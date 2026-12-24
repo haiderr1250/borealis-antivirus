@@ -136,6 +136,16 @@ impl Test<'_> {
         std::fs::write(watched.join("arrives.bin"), b"harmless Borealis self-test file").unwrap();
         self.check("live protection quarantines an arriving marked file", self.until(30, |_| !d.join("watched/arrives.bin").exists()));
 
+        // The user allows the blocked file: it comes back and stays, although it is still marked.
+        self.check("a blocked download asks what to do", self.until(10, |a| matches!(a.ask, Some(Ask::Alert(_)))));
+        self.spin(300);
+        self.picture("alert");
+        app(|a| if let Some(Ask::Alert(al)) = a.ask.take() { a.decide(&al, Choice::Allow) });
+        self.spin(6000);
+        self.check("an allowed file comes back and is not taken again", d.join("watched/arrives.bin").exists() && app(|a| a.alerts.is_empty() && a.ask.is_none()));
+        app(|a| { a.edit_config(|c| { c.trusted_hashes.clear(); c.trusted_names.clear() }); a.ask = None });
+        let _ = std::fs::remove_file(watched.join("arrives.bin"));
+
         // Scanner: a program first, then archives.
         let exe = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("System32\\notepad.exe");
         app(|a| { a.go(Page::Exe); a.open_file(&exe) });
@@ -180,6 +190,21 @@ impl Test<'_> {
             }
             self.spin(250);
             self.picture(&format!("{}-open", name.replace('.', "-")));
+        }
+        // A Java program, plain and packed behind a Windows starter.
+        if let Some(jar) = std::env::var_os("BOREALIS_TEST_JAR") {
+            let mut both = std::fs::read(std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("System32\\where.exe")).unwrap();
+            let jar = std::fs::read(jar).unwrap();
+            both.extend(&jar);
+            std::fs::write(d.join("app.jar"), jar).unwrap();
+            std::fs::write(d.join("app.exe"), both).unwrap();
+            for name in ["app.jar", "app.exe"] {
+                app(|a| open(a, name));
+                self.check(&format!("{name} is split into its Java files"), self.until(60, |a| !a.lab_busy && a.lab.as_ref().is_some_and(|l| l.report.path.ends_with(name) && l.language == "Java" && l.files.len() > 1)));
+                app(|a| { a.exe_tab = a.lab_tabs().iter().position(|t| *t == crate::pages::Tab::Decompiled).unwrap_or(0); a.lab_file = 1 });
+                self.spin(400);
+                self.picture(&name.replace('.', "-"));
+            }
         }
         app(|a| a.open_file(&d.join("nope.bin")));
         self.check("a missing file gives an error message", self.until(30, |a| !a.lab_busy && a.lab_error.is_some()));

@@ -3,7 +3,7 @@ mod lab;
 mod more;
 mod scan;
 
-pub use lab::html_report;
+pub use lab::{Tab, html_report};
 
 use crate::backend::*;
 use crate::ui::*;

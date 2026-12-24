@@ -127,49 +127,85 @@ impl App {
         let mut q = std::mem::take(&mut self.search);
         self.field(ui, "codesearch", p, z[0].min(320.0 * s), "Search", &mut q, false);
         let l = self.lab.as_ref().unwrap();
+        let browse = tab == Tab::Decompiled && !l.files.is_empty();
+        let sw = if browse { self.button_width(ui, ic::SAVE, "Save all code") } else { 0.0 };
+        if browse && self.button_at(ui, "savecode", [p[0] + z[0] - sw, p[1] - 2.0 * s], [sw, 34.0 * s], ic::SAVE, "Save all code", NONE, true) { self.pick(Pick::Code) }
         let native = matches!(tab, Tab::Decompiled | Tab::Assembly);
         let note = match tab {
             _ if native && !l.complete => format!("The first {} functions. The program is too big to show completely.", l.functions),
-            Tab::Decompiled => format!("{} functions as readable code. Approximate, not the original source.", l.functions),
-            Tab::Assembly => format!("{} functions as exact machine instructions.", l.functions),
+            Tab::Decompiled => format!("{} {}functions as readable code. Approximate, not the original source.", l.functions, if l.language == "native" { String::new() } else { format!("{} ", l.language) }),
+            Tab::Assembly => if l.language == "native" { format!("{} functions as exact machine instructions.", l.functions) } else { format!("{} functions as exact {} instructions.", l.functions, l.language) },
             Tab::Text => "What the file says. It was not run.".into(),
             _ => "Readable text found in the file.".into(),
         };
         let lines: &Vec<String> = match tab { Tab::Decompiled => &l.pseudo, Tab::Assembly => &l.disasm, Tab::Text => &l.text, _ => &l.strings };
         if !lines.is_empty() {
             let nx = p[0] + z[0].min(320.0 * s) + 12.0 * s;
-            let t = self.fit(ui, self.fonts.small, &note, p[0] + z[0] - nx);
+            let t = self.fit(ui, self.fonts.small, &note, p[0] + z[0] - nx - if browse { sw + 12.0 * s } else { 0.0 });
             self.text(ui, [nx, p[1] + 7.0 * s], self.fonts.small, self.dim(), t);
         }
         let find = q.trim().to_lowercase();
-        let hits: Option<Vec<usize>> = (!find.is_empty()).then(|| lines.iter().enumerate().filter(|(_, t)| t.to_lowercase().contains(&find)).map(|(i, _)| i).collect());
-        let n = hits.as_ref().map_or(lines.len(), Vec::len);
-        let (ap, az) = ([p[0], p[1] + 42.0 * s], [z[0], z[1] - 42.0 * s]);
+        let mut hits: Option<Vec<usize>> = (!find.is_empty()).then(|| lines.iter().enumerate().filter(|(_, t)| t.to_lowercase().contains(&find)).map(|(i, _)| i).collect());
+        let (mut ap, mut az) = ([p[0], p[1] + 42.0 * s], [z[0], z[1] - 42.0 * s]);
+        let (mut base, mut end, mut id, mut chosen) = (0, lines.len(), tab.label().to_string(), None);
+        if browse && z[0] > 560.0 * s {
+            // The files on the left, the code of the chosen one on the right.
+            let within = |f: &CodeFile| hits.as_ref().map_or(0, |h| h.partition_point(|k| *k < f.to) - h.partition_point(|k| *k < f.from));
+            let list: Vec<usize> = l.files.iter().enumerate().filter(|(_, f)| find.is_empty() || within(f) > 0 || f.name.to_lowercase().contains(&find)).map(|(i, _)| i).collect();
+            let now = if list.contains(&self.lab_file) { self.lab_file } else { list.first().copied().unwrap_or(0) };
+            let native = l.language == "native";
+            let (lw, h) = ((z[0] * 0.28).clamp(200.0 * s, 320.0 * s), if native { 30.0 * s } else { 44.0 * s });
+            self.rows(ui, "codefiles", ap, [lw, az[1]], list.len(), h, |i, q, w| {
+                let f = &l.files[list[i]];
+                ui.set_cursor_screen_pos(q);
+                if ui.invisible_button(format!("codefile{i}"), [w - 6.0 * s, h - 3.0 * s]) { chosen = Some(list[i]) }
+                if ui.is_item_hovered() { ui.tooltip_text(&f.name) }
+                self.row_back(ui, q, w, h, list[i] == now);
+                let count = if find.is_empty() { String::new() } else { within(f).to_string() };
+                let cw = self.measure(ui, self.fonts.small, &count)[0];
+                self.text(ui, [q[0] + w - cw - 14.0 * s, q[1] + 6.0 * s], self.fonts.small, self.dim(), count);
+                let (dir, name) = f.name.rsplit_once('/').unwrap_or(("", &f.name));
+                let t = self.fit(ui, self.fonts.body, name, w - cw - 30.0 * s);
+                self.text(ui, [q[0] + 10.0 * s, q[1] + 3.0 * s], self.fonts.body, self.text_col(), t);
+                if !native { let t = self.fit(ui, self.fonts.small, if dir.is_empty() { "main folder" } else { dir }, w - 24.0 * s); self.text(ui, [q[0] + 10.0 * s, q[1] + 23.0 * s], self.fonts.small, self.dim(), t); }
+            });
+            ap[0] += lw + 12.0 * s;
+            az[0] -= lw + 12.0 * s;
+            if let Some(f) = list.contains(&now).then(|| &l.files[now]) {
+                (base, end) = (f.from, f.to);
+                id = format!("code{now}");
+                // Only the name matched: show the whole file.
+                if within(f) == 0 { hits = None } else if let Some(h) = &mut hits { h.retain(|k| (f.from..f.to).contains(k)) }
+            }
+        }
+        let n = hits.as_ref().map_or(end - base, Vec::len);
         if n == 0 {
             let t = if hits.is_some() { "No line contains that." }
-                else if native && l.pe.as_ref().is_some_and(|e| e.is_dotnet) { "This is a .NET program. Borealis cannot decompile .NET code yet. The Strings tab still works." }
+                else if native && l.pe.as_ref().is_some_and(|e| e.is_dotnet) { "This is a .NET program, but its code is missing, damaged or hidden on purpose. The Strings tab still works." }
                 else if native { "This file has no Intel or AMD code that Borealis can read." }
                 else { "Nothing to show." };
             let t = self.fit(ui, self.fonts.body, t, az[0]);
             self.centered(ui, ap[0] + az[0] / 2.0, ap[1] + az[1] / 2.0 - 10.0 * s, self.fonts.body, self.dim(), &t);
         } else {
             let cw = self.measure(ui, self.fonts.mono, "0000000000")[0] / 10.0;
-            self.rows(ui, tab.label(), ap, az, n, 20.0 * s, |i, p, w| {
+            self.rows(ui, &id, ap, az, n, 20.0 * s, |i, p, w| {
                 let col = |v: f32| p[0] + v * cw;
-                let k = hits.as_ref().map_or(i, |h| h[i]);
-                self.text(ui, [col(0.0), p[1]], self.fonts.mono, a(self.dim(), 0.7), format!("{:>5}", k + 1));
+                let k = hits.as_ref().map_or(base + i, |h| h[i]);
+                self.text(ui, [col(0.0), p[1]], self.fonts.mono, a(self.dim(), 0.7), format!("{:>5}", k - base + 1));
                 let max = ((w / cw) as usize).saturating_sub(8);
                 let line: String = lines[k].chars().take(max).collect();
                 if native { self.code_line(ui, [col(7.0), p[1]], cw, &line, tab == Tab::Assembly) } else { self.text(ui, [col(7.0), p[1]], self.fonts.mono, self.text_col(), line); }
             });
         }
         self.search = q;
+        if let Some(i) = chosen { self.lab_file = i }
     }
 
     fn code_line(&self, ui: &Ui, p: P, cw: f32, line: &str, asm: bool) {
         let shade = |c: C| if self.prefs.light { mix(c, [0.05, 0.08, 0.13, 1.0], 0.45) } else { c };
         let c: Vec<char> = line.chars().collect();
         let (mut i, mut word) = (0, 0);
+        let managed = self.lab.as_ref().is_some_and(|l| l.language != "native");
         while i < c.len() {
             let st = i;
             let col = if c[i] == '/' && c.get(i + 1) == Some(&'/') { i = c.len(); self.dim() }
@@ -181,8 +217,9 @@ impl App {
                 word += 1;
                 if asm && word == 1 { self.dim() }
                 else if (asm && word == 2) || matches!(t.as_str(), "if" | "else" | "do" | "while" | "break" | "true" | "goto" | "return" | "asm" | "i64" | "i32") { shade(mix(PURPLE, [1.0; 4], 0.25)) }
+                else if managed && !asm && KEYWORDS.contains(&t.as_str()) { shade(mix(PURPLE, [1.0; 4], 0.25)) }
                 else if t.starts_with("0x") || t.chars().all(|c| c.is_ascii_digit()) { shade(BLUE) }
-                else if t.len() <= 4 && t.starts_with(['r', 'e', 'a', 'b', 'c', 'd', 's', 'x']) { shade(GREEN) }
+                else if !managed && t.len() <= 4 && t.starts_with(['r', 'e', 'a', 'b', 'c', 'd', 's', 'x']) { shade(GREEN) }
                 else { self.text_col() }
             } else { while i < c.len() && !(c[i].is_alphanumeric() || matches!(c[i], '_' | '"' | '/' | ';')) { i += 1 } if i == st { i += 1 } self.dim() };
             let t: String = c[st..i].iter().collect();
@@ -198,6 +235,7 @@ impl App {
         if !l.report.members.is_empty() || l.report.file_type.ends_with("archive") { v.push(Tab::Files) }
         v.push(Tab::Threats);
         if !l.text.is_empty() { v.push(Tab::Text) }
+        if l.pe.is_none() && !l.pseudo.is_empty() { v.extend([Tab::Decompiled, Tab::Assembly]) }
         if l.pe.is_some() { v.extend([Tab::Decompiled, Tab::Assembly, Tab::Details, Tab::Structure, Tab::Imports, Tab::Exports, Tab::Resources]) }
         if !l.strings.is_empty() { v.push(Tab::Strings) }
         v
@@ -396,3 +434,6 @@ impl App {
         });
     }
 }
+
+/// Coloured in decompiled Java and .NET code.
+const KEYWORDS: &[&str] = &["abstract", "as", "base", "bool", "boolean", "byte", "case", "catch", "char", "class", "const", "default", "delegate", "double", "enum", "extends", "extern", "false", "final", "finally", "float", "get", "implements", "import", "instanceof", "int", "interface", "internal", "is", "long", "namespace", "new", "null", "object", "override", "package", "private", "protected", "public", "readonly", "ref", "sealed", "set", "short", "static", "string", "struct", "super", "switch", "synchronized", "this", "throw", "throws", "try", "typeof", "uint", "ulong", "using", "var", "virtual", "void"];

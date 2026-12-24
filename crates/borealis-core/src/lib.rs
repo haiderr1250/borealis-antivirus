@@ -168,7 +168,7 @@ pub struct DownloadGuard {
     pub blocked_extensions: Vec<String>,
     /// Source domains blocked regardless of score (subdomains included).
     pub blocked_domains: Vec<String>,
-    /// Watched folders. Empty means the Windows Downloads folder.
+    /// Watched folders. Empty means the Windows Downloads folder and the desktop.
     pub folders: Vec<PathBuf>,
 }
 
@@ -187,7 +187,7 @@ impl Default for DownloadGuard {
 
 impl DownloadGuard {
     pub fn watched(&self) -> Vec<PathBuf> {
-        if self.folders.is_empty() { dirs::download_dir().into_iter().collect() } else { self.folders.clone() }
+        if self.folders.is_empty() { dirs::download_dir().into_iter().chain(dirs::desktop_dir()).collect() } else { self.folders.clone() }
     }
 
     /// Why a file must be blocked, or None to let it through.
@@ -219,6 +219,16 @@ pub struct Config {
     pub downloads: DownloadGuard,
     /// SHA-256 hashes the user trusts.
     pub trusted_hashes: Vec<String>,
+    /// File names of trusted hashes, only for showing them.
+    pub trusted_names: std::collections::BTreeMap<String, String>,
+}
+
+impl Config {
+    /// Never flag this exact file again.
+    pub fn trust(&mut self, sha256: &str, path: &str) {
+        if !self.trusted_hashes.iter().any(|h| h == sha256) { self.trusted_hashes.push(sha256.into()) }
+        self.trusted_names.insert(sha256.into(), path.into());
+    }
 }
 
 impl Config {

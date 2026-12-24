@@ -68,6 +68,13 @@ impl App {
         let mut v = self.cfg.downloads.block_score as f32;
         if self.slider(ui, "guardscore", [p[0] + w - 216.0 * s, y + 90.0 * s], 190.0 * s, &mut v, 20.0, 100.0) { let n = v.round() as u8; self.edit_config(|c| c.downloads.block_score = n); if on { self.set_protection(true) } } else { self.cfg.downloads.block_score = v.round() as u8 }
         y += 160.0 * s;
+        // what the user allowed
+        if !self.cfg.trusted_hashes.is_empty() {
+            let names: Vec<String> = self.cfg.trusted_hashes.iter().map(|h| self.cfg.trusted_names.get(h).cloned().unwrap_or_else(|| h.clone())).collect();
+            let (h, gone, _) = self.list_card(ui, "allowed", [p[0], y], w, "Files you always allow", "These exact files are never flagged. A changed file is checked again.", &names, "");
+            if let Some(i) = gone { self.edit_config(|c| if i < c.trusted_hashes.len() { let h = c.trusted_hashes.remove(i); c.trusted_names.remove(&h); }) }
+            y += h;
+        }
         // folders
         let f = self.cfg.downloads.watched();
         let names: Vec<String> = f.iter().map(|p| p.display().to_string()).collect();

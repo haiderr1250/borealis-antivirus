@@ -363,6 +363,7 @@ dependencies = [
  "borealis-archives",
  "borealis-core",
  "borealis-pe",
+ "flate2",
  "yara-x",
  "zip",
 ]
