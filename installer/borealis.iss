@@ -98,15 +98,35 @@ var
 
 function InitializeUninstall(): Boolean;
 begin
-  Result := SuppressibleMsgBox('Uninstalling also permanently deletes all Borealis Anti Virus settings, history and quarantined files, for every user of this PC.'
-    + #13#10#13#10 + 'If you want a quarantined file back, choose No and restore it first.'
+  Result := SuppressibleMsgBox('Uninstalling deletes Borealis Anti Virus and its settings and history, for every user of this PC.'
+    + #13#10#13#10 + 'Quarantined files are NOT deleted. To get one back, choose No and restore it first, or install Borealis again later.'
     + #13#10#13#10 + 'Continue?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDYES) = IDYES;
+end;
+
+// Quarantined files can be somebody's real files, so they always stay, with their key.
+function KeepQuarantine(Dir: String): Boolean;
+var
+  F: TFindRec;
+begin
+  Result := FindFirst(Dir + '\quarantine\*.bqf', F);
+  if not Result then Exit;
+  FindClose(F);
+  if FindFirst(Dir + '\*', F) then
+  try
+    repeat
+      if (F.Name <> '.') and (F.Name <> '..') and (CompareText(F.Name, 'quarantine') <> 0) then
+        if not DelTree(Dir + '\' + F.Name, F.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0, True, True) then
+          Leftovers := Leftovers + #13#10 + Dir + '\' + F.Name;
+    until not FindNext(F);
+  finally
+    FindClose(F);
+  end;
 end;
 
 procedure RemoveData(Dir: String);
 begin
   Log('Data folder: ' + Dir);
-  if DirExists(Dir) then
+  if DirExists(Dir) and not KeepQuarantine(Dir) then
     if not DelTree(Dir, True, True, True) then
       Leftovers := Leftovers + #13#10 + Dir;
 end;

@@ -97,7 +97,7 @@ pub enum Msg {
     Info { rules: usize, hashes: usize },
 }
 #[derive(Clone, PartialEq)]
-pub enum Pick { Exe, Exclusion, Protected, Watch, Report, Code }
+pub enum Pick { Exe, Exclusion, Protected, Watch, Report, Code, KeepFiles, KeepFolder }
 
 pub type Tx = Sender<Msg>;
 

@@ -41,11 +41,11 @@ pub struct Fonts { pub body: FontId, pub bold: FontId, pub title: FontId, pub hu
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(usize)]
-pub enum Page { Overview, Smart, Realtime, Exe, Ransomware, Quarantine, History, Intel, Updates, Settings }
-pub const PAGES: [(Page, &str, &str); 10] = [
+pub enum Page { Overview, Smart, Realtime, Exe, Ransomware, Keep, Quarantine, History, Intel, Updates, Settings }
+pub const PAGES: [(Page, &str, &str); 11] = [
     (Page::Overview, ic::HOME, "Overview"), (Page::Smart, ic::SCAN, "Smart Scan"),
     (Page::Realtime, ic::SHIELD, "Real-Time Protection"), (Page::Exe, ic::CHIP, "Scanner"),
-    (Page::Ransomware, ic::LOCK, "Ransomware Protection"), (Page::Quarantine, ic::BOX, "Quarantine"), (Page::History, ic::HISTORY, "Detection History"),
+    (Page::Ransomware, ic::LOCK, "Ransomware Protection"), (Page::Keep, ic::SAVE, "DONT DELETE!"), (Page::Quarantine, ic::BOX, "Quarantine"), (Page::History, ic::HISTORY, "Detection History"),
     (Page::Intel, ic::GLOBE, "Threat Intelligence"), (Page::Updates, ic::UPDATE, "Updates"), (Page::Settings, ic::GEAR, "Settings"),
 ];
 
@@ -438,8 +438,15 @@ impl App {
         self.search.clear();
         self.lab_password.clear();
     }
+    /// Puts files and folders on the DONT DELETE! list.
+    pub fn add_keep(&mut self, paths: Vec<PathBuf>) {
+        let before = self.cfg.keep.len();
+        self.edit_config(|c| for p in paths { if !c.keep.contains(&p) { c.keep.push(p) } });
+        let n = self.cfg.keep.len().saturating_sub(before);
+        if n > 0 { self.toast(Level::Good, "Added to DONT DELETE!", format!("{n} added. Borealis will not move or delete them.")) }
+    }
     pub fn dropped(&mut self, paths: Vec<PathBuf>) {
-        if self.page == Page::Exe && paths[0].is_file() { self.open_file(&paths[0]) } else { self.begin_scan("File scan", Targets::Paths(paths)) }
+        if self.page == Page::Keep { self.add_keep(paths) } else if self.page == Page::Exe && paths[0].is_file() { self.open_file(&paths[0]) } else { self.begin_scan("File scan", Targets::Paths(paths)) }
     }
     pub fn set_protection(&mut self, on: bool) {
         self.edit_config(|c| c.downloads.enabled = on);
@@ -512,6 +519,7 @@ impl App {
         let Some(first) = p.first().cloned() else { return };
         match k {
             Pick::Exe => self.open_file(&first),
+            Pick::KeepFiles | Pick::KeepFolder => self.add_keep(p),
             Pick::Exclusion => { if !self.prefs.exclusions.contains(&first) { self.prefs.exclusions.push(first) } self.save() }
             Pick::Protected => { if !self.prefs.protected.contains(&first) { self.prefs.protected.push(first) } let on = self.prefs.ransomware; self.set_ransomware(on) }
             Pick::Watch => { self.edit_config(|c| { let mut f = c.downloads.watched(); if !f.contains(&first) { f.push(first) } c.downloads.folders = f }); if self.cfg.downloads.enabled { self.set_protection(true) } }
@@ -537,6 +545,8 @@ impl App {
         std::thread::spawn(move || {
             let d = rfd::FileDialog::new();
             let p = match &k {
+                Pick::KeepFiles => d.pick_files().unwrap_or_default(),
+                Pick::KeepFolder => d.pick_folders().unwrap_or_default(),
                 Pick::Exclusion | Pick::Protected | Pick::Watch | Pick::Code => d.pick_folder().into_iter().collect(),
                 Pick::Report => d.add_filter("Web page", &["html"]).add_filter("JSON", &["json"]).set_file_name("borealis-report.html").save_file().into_iter().collect(),
                 Pick::Exe => d.add_filter("Programs, archives and scripts", &["exe", "dll", "sys", "scr", "ocx", "cpl", "com", "msi", "zip", "rar", "7z", "tar", "gz", "tgz", "xz", "bz2", "cab", "jar", "class", "apk", "docx", "docm", "xlsx", "xlsm", "pptx", "bat", "cmd", "ps1", "js", "vbs", "hta", "wsf", "py"]).add_filter("All files", &["*"]).pick_file().into_iter().collect(),

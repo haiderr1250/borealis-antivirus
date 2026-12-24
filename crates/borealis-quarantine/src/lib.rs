@@ -1,7 +1,7 @@
 //! Encrypted quarantine. Files are sealed with XChaCha20-Poly1305 under a random
 //! key that Windows DPAPI protects for the current user.
 use anyhow::{Context, Result, anyhow, bail};
-use borealis_core::{FileReport, data_dir, hash_bytes, hash_file, hex, now};
+use borealis_core::{Config, FileReport, data_dir, hash_bytes, hash_file, hex, now};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, aead::Aead};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
@@ -93,6 +93,10 @@ pub fn add(report: &FileReport, reason: &str) -> Result<Item> {
     let path = fs::canonicalize(path)?;
     if is_protected(&path) {
         bail!("this file is inside the Windows folder; Borealis will not remove it automatically");
+    }
+    // Settings that cannot be read stop here too: better to move nothing than the wrong file.
+    if Config::load()?.keeps(&path) {
+        bail!("this file is on your DONT DELETE! list");
     }
     if fs::metadata(&path)?.len() > MAX_SIZE {
         bail!("file is too large to quarantine (limit 1 GB)");
@@ -205,6 +209,9 @@ mod tests {
         };
         assert!(add(&rep("0".repeat(64)), "t").is_err() && f.exists(), "changed file is left alone");
         let r = rep(hash_file(&f).unwrap().0);
+        Config { keep: vec![tmp.clone()], ..Default::default() }.save().unwrap();
+        assert!(add(&r, "t").is_err() && f.exists(), "the DONT DELETE! list wins");
+        Config::default().save().unwrap();
         let item = add(&r, "test").unwrap();
         assert!(!f.exists());
         let sealed = dir().unwrap().join(format!("{}.bqf", item.id));

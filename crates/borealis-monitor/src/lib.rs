@@ -52,6 +52,7 @@ pub fn check(engine: &Engine, guard: &DownloadGuard, path: &Path) -> Result<(Fil
     };
     let outcome = match guard.action {
         GuardAction::Warn => Outcome::Warned(reason),
+        GuardAction::Quarantine if Config::load()?.keeps(path) => Outcome::Warned(reason),
         GuardAction::Quarantine => match borealis_quarantine::add(&report, &reason) {
             Ok(i) => Outcome::Blocked { reason, id: i.id },
             Err(e) => Outcome::BlockFailed { reason, error: format!("{e:#}") },

@@ -59,7 +59,7 @@ impl App {
         // reaction
         self.card(ui, [p[0], y], [w, 146.0 * s]);
         let (ix, iw) = (p[0] + 20.0 * s, w - 40.0 * s);
-        self.line(ui, [ix, y + 16.0 * s], iw, "When a file is flagged", "Quarantine moves it to an encrypted store. Warn only tells you.");
+        self.line(ui, [ix, y + 16.0 * s], iw, "When a file is flagged", "Warn leaves the file where it is and asks you. Quarantine moves it away by itself.");
         let mut sel = usize::from(self.cfg.downloads.action == GuardAction::Quarantine);
         let old = sel;
         self.tabs(ui, "guardact", [p[0] + w - 196.0 * s, y + 18.0 * s], &["Warn", "Quarantine"], &mut sel);
@@ -127,6 +127,20 @@ impl App {
         self.text(ui, [p[0] + 20.0 * s, y + 14.0 * s], self.fonts.bold, self.text_col(), "What this can and cannot do");
         self.wrapped(ui, [p[0] + 20.0 * s, y + 42.0 * s], w - 40.0 * s, self.fonts.body, self.dim(), "This is an early warning. It cannot stop a program or undo changes, because that needs a signed Windows driver. The best protection is a backup that is not connected to this computer. Windows also has \"Controlled folder access\", which can block changes.");
         y + 136.0 * s - p[1]
+    }
+
+    pub(super) fn keep_page(&mut self, ui: &Ui, p: P, z: P) -> f32 {
+        let (s, w) = (self.s, z[0]);
+        let mut y = p[1] + self.heading(ui, p, w, "DONT DELETE!", "Borealis never moves or deletes anything on this list, even if it looks dangerous. It still warns you. Add as many files and folders as you want, or drop them here.");
+        let bw = self.button_width(ui, ic::ADD, "Add files");
+        if self.button_at(ui, "keepfiles", [p[0], y], [bw, 38.0 * s], ic::ADD, "Add files", GREEN, true) { self.pick(Pick::KeepFiles) }
+        let fw = self.button_width(ui, ic::FOLDER, "Add folders");
+        if self.button_at(ui, "keepfolder", [p[0] + bw + 10.0 * s, y], [fw, 38.0 * s], ic::FOLDER, "Add folders", NONE, true) { self.pick(Pick::KeepFolder) }
+        y += 54.0 * s;
+        let names: Vec<String> = self.cfg.keep.iter().map(|p| p.display().to_string()).collect();
+        let (h, gone, _) = self.list_card(ui, "keep", [p[0], y], w, &format!("Kept safe ({})", names.len()), "A folder covers everything inside it. This only stops Borealis, not other programs.", &names, "");
+        if let Some(i) = gone { self.edit_config(|c| if i < c.keep.len() { c.keep.remove(i); }) }
+        y + h - p[1] + 12.0 * s
     }
 
     pub(super) fn quarantine_page(&mut self, ui: &Ui, p: P, z: P) -> f32 {

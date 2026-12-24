@@ -130,11 +130,21 @@ impl Test<'_> {
 
         let watched = d.join("watched");
         std::fs::create_dir_all(&watched).unwrap();
-        app(|a| { a.edit_config(|c| c.downloads.folders = vec![d.join("watched")]); a.set_protection(true) });
+        app(|a| { a.edit_config(|c| { c.downloads.folders = vec![d.join("watched")]; c.downloads.action = borealis_core::GuardAction::Quarantine }); a.set_protection(true) });
         self.check("live protection starts", self.until(15, |a| a.guard_live));
         let _ = std::fs::remove_file(&marked);
         std::fs::write(watched.join("arrives.bin"), b"harmless Borealis self-test file").unwrap();
         self.check("live protection quarantines an arriving marked file", self.until(30, |_| !d.join("watched/arrives.bin").exists()));
+
+        // DONT DELETE! wins over automatic quarantine.
+        let kept = watched.join("kept.bin");
+        app(|a| { a.go(Page::Keep); a.dropped(vec![watched.join("kept.bin")]) });
+        self.spin(500);
+        self.picture("dont-delete");
+        std::fs::write(&kept, b"harmless Borealis self-test file").unwrap();
+        self.check("a DONT DELETE! file is reported but stays", self.until(20, |a| a.alerts.iter().any(|l| l.report.path.ends_with("kept.bin") && l.item.is_none())) && kept.exists());
+        app(|a| { a.alerts.retain(|l| !l.report.path.ends_with("kept.bin")); a.edit_config(|c| c.keep.clear()) });
+        let _ = std::fs::remove_file(&kept);
 
         // The user allows the blocked file: it comes back and stays, although it is still marked.
         self.check("a blocked download asks what to do", self.until(10, |a| matches!(a.ask, Some(Ask::Alert(_)))));

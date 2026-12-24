@@ -16,6 +16,7 @@
 - Code browser with search and "Save all code", also for Java programs packed in an `.exe`
 - Download alerts with choices (always allow, delete, keep blocked) and a list of allowed files. Checked with harmless test files, not live malware
 - 309 malware family rules from ReversingLabs (MIT). No false hit in 1437 Windows files. Not tested on live malware
+- DONT DELETE! list wins over automatic quarantine; flagged files are only moved after a choice by default
 - Encrypted quarantine with tamper detection; restore never overwrites
 - Download blocking: score, extension, website, folder and action are configurable
 - App updates from GitHub Releases, verified with an Ed25519 signature

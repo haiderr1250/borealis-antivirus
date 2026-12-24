@@ -8,8 +8,9 @@ The window is drawn with Dear ImGui and DirectX 11: no browser, no console.
 
 ## What it does
 - Smart Scan of the usual hiding places, plus dropped files and folders, with pause, resume, cancel and schedules
-- Runs in the tray and checks new files in Downloads and on the Desktop. A dangerous file is moved to quarantine and an
+- Runs in the tray and checks new files in Downloads and on the Desktop. It asks before moving a file (automatic quarantine is optional) and an
   alert asks what to do: always allow it, delete it or keep it blocked
+- **DONT DELETE!** list: files and folders Borealis never moves or deletes
 - Encrypted quarantine with restore
 - Scanner: open an archive or a program to see every file inside, which ones are threats and why,
   what a program is able to do, and its decompiled code (native programs, .NET and Java). Files inside an archive open with a click
@@ -74,8 +75,8 @@ This builds, signs, uploads the source and publishes the release. The signing ke
 installed apps cannot accept new updates. If you fork the project, use your own key and repository.
 
 ## Uninstall
-Uninstalling deletes the app and the `Borealis Anti Virus` data folder of every user on the PC,
-including quarantined files. Restore anything you want to keep first.
+Uninstalling deletes the app, its settings and its history for every user on the PC.
+Quarantined files stay in the data folder. Install Borealis again with the same Windows account to restore them.
 
 ## Licence
 MIT, see `LICENSE`. Libraries used have their own licences, listed in `THIRD-PARTY-NOTICES.txt`

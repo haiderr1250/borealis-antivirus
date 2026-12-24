@@ -161,6 +161,8 @@ pub enum GuardAction {
 #[serde(default)]
 pub struct DownloadGuard {
     pub enabled: bool,
+    /// Stored under a new name since 0.3.1, so the old automatic default is not carried over.
+    #[serde(rename = "when_flagged")]
     pub action: GuardAction,
     /// Files scoring at least this are blocked. Confirmed matches always are.
     pub block_score: u8,
@@ -176,7 +178,7 @@ impl Default for DownloadGuard {
     fn default() -> Self {
         Self {
             enabled: true,
-            action: GuardAction::Quarantine,
+            action: GuardAction::Warn,
             block_score: 80,
             blocked_extensions: vec![],
             blocked_domains: vec![],
@@ -221,6 +223,8 @@ pub struct Config {
     pub trusted_hashes: Vec<String>,
     /// File names of trusted hashes, only for showing them.
     pub trusted_names: std::collections::BTreeMap<String, String>,
+    /// The DONT DELETE! list: files and folders Borealis must never move or delete.
+    pub keep: Vec<PathBuf>,
 }
 
 impl Config {
@@ -228,6 +232,15 @@ impl Config {
     pub fn trust(&mut self, sha256: &str, path: &str) {
         if !self.trusted_hashes.iter().any(|h| h == sha256) { self.trusted_hashes.push(sha256.into()) }
         self.trusted_names.insert(sha256.into(), path.into());
+    }
+    /// Is this file on the DONT DELETE! list, or inside a folder that is?
+    pub fn keeps(&self, path: &Path) -> bool {
+        let norm = |p: &Path| {
+            let p = fs::canonicalize(p).unwrap_or_else(|_| p.into());
+            p.to_string_lossy().trim_start_matches(r"\\?\").trim_end_matches('\\').to_lowercase()
+        };
+        let p = norm(path);
+        self.keep.iter().map(|k| norm(k)).any(|k| p == k || p.starts_with(&format!("{k}\\")))
     }
 }
 
@@ -312,8 +325,24 @@ mod tests {
     }
 
     #[test]
+    fn keep_list() {
+        let c = Config { keep: vec![r"Q:\Games\Mods".into(), r"Q:\a.exe".into()], ..Default::default() };
+        assert!(c.keeps(Path::new(r"q:\games\MODS\deep\x.jar")));
+        assert!(c.keeps(Path::new(r"Q:\A.exe")));
+        assert!(!c.keeps(Path::new(r"Q:\Games\Mods2\x.jar")));
+        assert!(!c.keeps(Path::new(r"Q:\a.exe.bak")));
+    }
+
+    #[test]
+    fn old_automatic_setting_is_dropped() {
+        let c: Config = serde_json::from_str(r#"{"downloads":{"action":"quarantine","block_score":70}}"#).unwrap();
+        assert_eq!((c.downloads.action, c.downloads.block_score), (GuardAction::Warn, 70));
+    }
+
+    #[test]
     fn download_rules() {
         let mut g = DownloadGuard::default();
+        assert_eq!(g.action, GuardAction::Warn, "never moves files unless the user turned that on");
         assert!(g.block_reason(&report("a.txt", vec![]), None).is_none());
         assert!(g.block_reason(&report("a.txt", vec![Evidence::confirmed("x", "")]), None).is_some());
         g.blocked_extensions.push("scr".into());

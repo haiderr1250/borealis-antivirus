@@ -17,6 +17,7 @@ pub fn page(app: &mut App, ui: &Ui, p: P, z: P) -> f32 {
         Page::Realtime => app.realtime(ui, p, z),
         Page::Exe => app.exe_page(ui, p, z),
         Page::Ransomware => app.ransomware(ui, p, z),
+        Page::Keep => app.keep_page(ui, p, z),
         Page::Quarantine => app.quarantine_page(ui, p, z),
         Page::History => app.history_page(ui, p, z),
         Page::Intel => app.intel(ui, p, z),
